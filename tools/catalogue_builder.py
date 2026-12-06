@@ -120,7 +120,7 @@ def json_ld_fields(parser: GamePageParser) -> dict[str, str]:
             kinds = item.get("@type", [])
             if isinstance(kinds, str):
                 kinds = [kinds]
-            if not any(str(kind).lower() in {"video game", "product", "software application"} for kind in kinds):
+            if not any(str(kind).lower() in {"video game", "videogame", "product", "software application"} for kind in kinds):
                 continue
             mapping = {
                 "title": first_value(item.get("name")),
