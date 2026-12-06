@@ -63,6 +63,7 @@ class GamePageParser(HTMLParser):
         self.in_title = False
         self.in_json_ld = False
         self.json_buffer = ""
+        self.json_ld: list[object] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {key.lower(): value for key, value in attrs if value is not None}
@@ -100,7 +101,6 @@ class GamePageParser(HTMLParser):
         self.handle_starttag(tag, attrs)
         self.handle_endtag(tag)
 
-    json_ld: list[object] = []
 
 def walk_json_ld(value: object):
     if isinstance(value, dict):
@@ -115,6 +115,8 @@ def json_ld_fields(parser: GamePageParser) -> dict[str, str]:
     result: dict[str, str] = {}
     for root in parser.json_ld:
         for item in walk_json_ld(root):
+            if not isinstance(item, dict):
+                continue
             kinds = item.get("@type", [])
             if isinstance(kinds, str):
                 kinds = [kinds]
