@@ -3,16 +3,50 @@
 ## Current shape
 
 ```text
-PS5 ELF payload
+PS5 ELF payload (or host binary)
   └── small HTTP server (C11, port 7070)
-        ├── GET /             embedded dashboard HTML
-        └── GET /api/health   service/version status
+        ├── GET  /                     embedded dashboard HTML
+        ├── GET  /api/health           service/version/capability status
+        ├── GET  /api/downloads        job list + download root
+        ├── POST /api/downloads        queue a new download
+        ├── POST /api/downloads/<id>/cancel
+        └── DELETE /api/downloads/<id> remove a finished job
+              │
+              └── download engine (background pthread)
+                    ├── URL parse → DNS → connect (15 s timeout)
+                    ├── optional TLS (mbedTLS) with verification policy
+                    ├── HTTP/1.1 GET, bounded redirects, chunked or
+                    │   Content-Length body decoding
+                    └── <root>/<filename>.part → fsync → rename → final file
 
-Browser on the same LAN
-  └── HTML + CSS + vanilla JavaScript
+Browser on the same LAN (or the console's own browser)
+  └── HTML + CSS + vanilla JavaScript, polls the API once per second
 ```
 
-The dashboard is embedded into the ELF at build time. This keeps deployment to a single payload and avoids depending on a particular current working directory or separately mounted web-root.
+The dashboard is embedded into the ELF at build time. This keeps deployment to
+a single payload and avoids depending on a particular current working directory
+or separately mounted web-root. Downloads never touch the browser: the engine
+runs inside the payload, opens its own outbound connections, and writes to
+console storage directly, so the console needs no PC or side server.
+
+## Download engine
+
+- **Queue:** up to 32 job records in memory; one worker thread drains the
+  oldest queued job at a time. Progress, state and cancellation flags are
+  guarded by a single mutex; no blocking I/O happens while the lock is held.
+- **Transfers:** `http://` always available, `https://` when the build links
+  mbedTLS (`make deps`). Redirects up to 5 hops (absolute, scheme-relative,
+  absolute-path and relative Locations). Bodies are streamed in 16 KiB chunks —
+  multi-gigabyte files never sit in memory.
+- **Atomicity:** data is written to `<name>.part` and renamed only after a
+  complete, verified-length transfer. Cancels and errors delete the partial
+  file. Existing files are never overwritten — a ` (1)` style suffix is added.
+- **TLS policy:** verify against `RNSF_CA_BUNDLE`, else a list of common host
+  CA paths plus `/data/RomNotSoFun/ca-bundle.pem`; if no bundle exists the
+  connection proceeds unverified and records an explicit `tls_note` shown in
+  the UI. `RNSF_TLS_INSECURE=1` forces the unverified path for testing.
+- **Timeouts:** 15 s connect (non-blocking + poll), 15 s per read/write via
+  `SO_RCVTIMEO`/`SO_SNDTIMEO`.
 
 ## Planned separation of concerns
 
@@ -26,9 +60,8 @@ The dashboard is embedded into the ELF at build time. This keeps deployment to a
 ## Design constraints
 
 - Local-first: no account, cloud service, or remote database is required.
-- Content-neutral: the catalogue stores metadata and paths; it does not ship or host game content.
+- Content-neutral: the catalogue stores metadata and paths; it does not ship or host game content, and it downloads only user-supplied URLs.
 - User-selected roots: a scanner must never recursively walk the whole console filesystem by default.
-- Read-only first: scanning and hashing precede any operation that changes files.
 - Safe paths: canonicalize selected roots, reject traversal, and do not follow symlinks outside approved roots.
 - Bounded work: stream large files in fixed-size chunks; never load a multi-gigabyte image into memory.
 - Explicit confirmation: any future move, delete, restore, mount, or install operation needs a preview and confirmation step.
@@ -36,4 +69,9 @@ The dashboard is embedded into the ELF at build time. This keeps deployment to a
 
 ## HTTP boundary
 
-The initial server accepts only `GET`, serves two exact UI paths, and exposes one exact health route. It has no generic filesystem path, proxy, or download endpoint. Keep the service on a trusted LAN; do not expose it through router port forwarding.
+The server accepts `GET`, `POST` and `DELETE` on an explicit allow-list of
+paths. Request bodies are capped at 4 KiB, responses are built in bounded
+buffers, and there is no generic filesystem path, proxy, or file-serving
+endpoint — completed downloads are only visible as names and metadata through
+the API, never re-served. Keep the service on a trusted LAN; do not expose it
+through router port forwarding.

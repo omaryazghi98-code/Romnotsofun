@@ -7,19 +7,46 @@ PS5_PORT ?= 9021
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 ELF := build/ps5/romnotsofun.elf
-CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isrc
-SOURCES := src/main.c src/http_server.c
+MBEDTLS_DIR := deps/mbedtls
+MBEDTLS_LIB := deps/mbedtls-ps5/libmbedtls.a
+AR ?= ar
 
-.PHONY: all deploy clean
+SOURCES := src/main.c src/http_server.c src/downloads.c
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isrc
+LDLIBS_EXTRA :=
+
+ifneq ($(wildcard $(MBEDTLS_DIR)/library/*.c),)
+CFLAGS += -DRNSF_HAVE_MBEDTLS -I$(MBEDTLS_DIR)/include
+SOURCES += src/tls_mbedtls.c
+MBEDTLS_DEP := $(MBEDTLS_LIB)
+LDLIBS_EXTRA += $(MBEDTLS_LIB) $(MBEDTLS_LIB)
+else
+$(warning mbedTLS sources not found in $(MBEDTLS_DIR); run 'make deps' from the repository root to enable HTTPS downloads)
+endif
+
+.PHONY: all deploy clean mbedtls
 
 all: $(ELF)
 
-$(ELF): $(SOURCES) src/http_server.h src/web_ui.h
+mbedtls: $(MBEDTLS_LIB)
+
+ifneq ($(wildcard $(MBEDTLS_DIR)/library/*.c),)
+$(MBEDTLS_LIB): $(wildcard $(MBEDTLS_DIR)/library/*.c)
+	@mkdir -p deps/mbedtls-ps5
+	@set -e; for src in $(MBEDTLS_DIR)/library/*.c; do \
+	  obj=deps/mbedtls-ps5/$$(basename $$src .c).o; \
+	  $(CC) -O2 -I$(MBEDTLS_DIR)/include -I$(MBEDTLS_DIR)/library -c $$src -o $$obj; \
+	done
+	$(AR) -rcs $(MBEDTLS_LIB) deps/mbedtls-ps5/*.o
+	@echo 'mbedTLS ready for PS5: $(MBEDTLS_LIB)'
+endif
+
+$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h $(MBEDTLS_DEP)
 	@mkdir -p build/ps5
-	$(CC) $(CFLAGS) -o $@ $(SOURCES)
+	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS_EXTRA)
 
 deploy: $(ELF)
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $(ELF)
 
 clean:
-	rm -f $(ELF)
+	rm -rf $(ELF) deps/mbedtls-ps5

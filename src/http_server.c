@@ -1,24 +1,31 @@
 #include "http_server.h"
+#include "downloads.h"
 #include "web_ui.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define REQUEST_CAPACITY 4096
+#define REQUEST_HEADER_CAPACITY 8192
+#define REQUEST_BODY_CAPACITY 4096
+#define RESPONSE_JSON_CAPACITY 65536
 #define RESPONSE_HEADER_CAPACITY 512
-
-static const char health_json[] =
-    "{\"name\":\"RomNotSoFun\",\"version\":\"0.1.0\","
-    "\"status\":\"ok\",\"mode\":\"local-library-foundation\"}";
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
+
+static const char *const health_version = "0.2.0";
+
+/* ------------------------------------------------------------------ */
+/* Output helpers                                                       */
+/* ------------------------------------------------------------------ */
 
 static int send_all(int fd, const void *data, size_t length)
 {
@@ -65,15 +72,460 @@ static void respond(int client, int status, const char *reason,
     }
 }
 
+static void respond_text(int client, int status, const char *reason,
+                         const char *text)
+{
+    respond(client, status, reason, "text/plain; charset=utf-8",
+            text, strlen(text));
+}
+
+static void respond_json(int client, int status, const char *reason,
+                         const char *json)
+{
+    respond(client, status, reason, "application/json; charset=utf-8",
+            json, strlen(json));
+}
+
+/* ------------------------------------------------------------------ */
+/* JSON building                                                        */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char *data;
+    size_t capacity;
+    size_t length;
+    int overflow;
+} string_builder;
+
+static void sb_init(string_builder *sb, char *buffer, size_t capacity)
+{
+    sb->data = buffer;
+    sb->capacity = capacity;
+    sb->length = 0;
+    sb->overflow = 0;
+    sb->data[0] = '\0';
+}
+
+static void sb_appendf(string_builder *sb, const char *format, ...)
+{
+    va_list arguments;
+    int written;
+
+    if (sb->overflow) {
+        return;
+    }
+    va_start(arguments, format);
+    written = vsnprintf(sb->data + sb->length, sb->capacity - sb->length,
+                        format, arguments);
+    va_end(arguments);
+
+    if (written < 0 || (size_t)written >= sb->capacity - sb->length) {
+        sb->overflow = 1;
+        sb->data[sb->length] = '\0';
+        return;
+    }
+    sb->length += (size_t)written;
+}
+
+static void sb_json_string(string_builder *sb, const char *value)
+{
+    sb_appendf(sb, "\"");
+    for (const unsigned char *cursor = (const unsigned char *)value;
+         *cursor != '\0'; cursor++) {
+        switch (*cursor) {
+        case '"': sb_appendf(sb, "\\\""); break;
+        case '\\': sb_appendf(sb, "\\\\"); break;
+        case '\n': sb_appendf(sb, "\\n"); break;
+        case '\r': sb_appendf(sb, "\\r"); break;
+        case '\t': sb_appendf(sb, "\\t"); break;
+        default:
+            if (*cursor < 0x20) {
+                sb_appendf(sb, "\\u%04x", (unsigned int)*cursor);
+            } else {
+                sb_appendf(sb, "%c", (int)*cursor);
+            }
+            break;
+        }
+    }
+    sb_appendf(sb, "\"");
+}
+
+static void sb_job(string_builder *sb, const rnsf_dl_job *job)
+{
+    sb_appendf(sb, "{\"id\":%d,\"state\":\"%s\",\"filename\":",
+               job->id, rnsf_dl_state_name(job->state));
+    sb_json_string(sb, job->filename);
+    sb_appendf(sb, ",\"url\":");
+    sb_json_string(sb, job->url);
+    sb_appendf(sb, ",\"bytes_done\":%lld,\"bytes_total\":%lld,",
+               job->bytes_done, job->bytes_total);
+    if (job->tls < 0) {
+        sb_appendf(sb, "\"tls\":null");
+    } else {
+        sb_appendf(sb, "\"tls\":%s", job->tls ? "true" : "false");
+    }
+    sb_appendf(sb, ",\"tls_note\":");
+    if (job->tls_note[0] != '\0') {
+        sb_json_string(sb, job->tls_note);
+    } else {
+        sb_appendf(sb, "null");
+    }
+    sb_appendf(sb, ",\"error\":");
+    if (job->error[0] != '\0') {
+        sb_json_string(sb, job->error);
+    } else {
+        sb_appendf(sb, "null");
+    }
+    sb_appendf(sb, ",\"created_at\":%lld,\"finished_at\":",
+               (long long)job->created_at);
+    if (job->finished_at != 0) {
+        sb_appendf(sb, "%lld", (long long)job->finished_at);
+    } else {
+        sb_appendf(sb, "null");
+    }
+    sb_appendf(sb, "}");
+}
+
+static void respond_error(int client, int status, const char *reason,
+                          const char *message)
+{
+    char buffer[512];
+    string_builder sb;
+
+    sb_init(&sb, buffer, sizeof(buffer));
+    sb_appendf(&sb, "{\"error\":");
+    sb_json_string(&sb, message);
+    sb_appendf(&sb, "}");
+    if (sb.overflow) {
+        respond_text(client, status, reason, message);
+        return;
+    }
+    respond_json(client, status, reason, sb.data);
+}
+
+/* ------------------------------------------------------------------ */
+/* Request parsing                                                      */
+/* ------------------------------------------------------------------ */
+
+static const char *find_header(const char *headers, const char *name)
+{
+    size_t name_length = strlen(name);
+    const char *cursor = headers;
+
+    while (cursor != NULL && *cursor != '\0') {
+        const char *end = strchr(cursor, '\n');
+        size_t line_length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+        size_t i;
+
+        /* Stop at the empty line that ends the header block. */
+        if (line_length == 0 || (line_length == 1 && cursor[0] == '\r')) {
+            break;
+        }
+
+        for (i = 0; i + name_length <= line_length; i++) {
+            size_t j;
+            for (j = 0; j < name_length; j++) {
+                unsigned char a = (unsigned char)cursor[i + j];
+                unsigned char b = (unsigned char)name[j];
+                if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+                if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+                if (a != b) {
+                    break;
+                }
+            }
+            if (j == name_length) {
+                const char *value = cursor + i + name_length;
+                while (value < cursor + line_length &&
+                       (*value == ' ' || *value == '\t')) {
+                    value++;
+                }
+                return value;
+            }
+        }
+        cursor = end != NULL ? end + 1 : NULL;
+    }
+    return NULL;
+}
+
+static int json_get_string(const char *body, const char *key,
+                           char *out, size_t cap, int *present)
+{
+    char pattern[64];
+    const char *cursor;
+    size_t written = 0;
+
+    *present = 0;
+    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
+    cursor = strstr(body, pattern);
+    if (cursor == NULL) {
+        return 1; /* key not present */
+    }
+    cursor += strlen(pattern);
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' ||
+           *cursor == '\n') {
+        cursor++;
+    }
+    if (*cursor != ':') {
+        return -1;
+    }
+    cursor++;
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == '\r' ||
+           *cursor == '\n') {
+        cursor++;
+    }
+    if (*cursor == 'n' && strncmp(cursor, "null", 4) == 0) {
+        *present = 1;
+        out[0] = '\0';
+        return 0;
+    }
+    if (*cursor != '"') {
+        return -1;
+    }
+    cursor++;
+    while (*cursor != '\0') {
+        char decoded = *cursor;
+        if (*cursor == '"') {
+            out[written] = '\0';
+            *present = 1;
+            return 0;
+        }
+        if (*cursor == '\\' && cursor[1] != '\0') {
+            cursor++;
+            switch (*cursor) {
+            case 'n': decoded = '\n'; break;
+            case 'r': decoded = '\r'; break;
+            case 't': decoded = '\t'; break;
+            case '"': decoded = '"'; break;
+            case '\\': decoded = '\\'; break;
+            case '/': decoded = '/'; break;
+            default:
+                return -1;
+            }
+        }
+        if ((unsigned char)decoded < 0x20) {
+            return -1;
+        }
+        if (written + 1 >= cap) {
+            return -1;
+        }
+        out[written++] = decoded;
+        cursor++;
+    }
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Route handlers                                                       */
+/* ------------------------------------------------------------------ */
+
+static void handle_health(int client)
+{
+    char buffer[512];
+    string_builder sb;
+
+    sb_init(&sb, buffer, sizeof(buffer));
+    sb_appendf(&sb,
+               "{\"name\":\"RomNotSoFun\",\"version\":\"%s\",\"status\":\"ok\","
+               "\"mode\":\"in-app-downloads\",\"https\":%s}",
+               health_version,
+               rnsf_downloads_https_supported() ? "true" : "false");
+    if (sb.overflow) {
+        respond_text(client, 500, "Internal Server Error", "response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+}
+
+static void handle_list(int client)
+{
+    rnsf_dl_job jobs[RNSF_DOWNLOADS_MAX];
+    char *buffer;
+    string_builder sb;
+    size_t count;
+    size_t index = 0;
+
+    buffer = (char *)malloc(RESPONSE_JSON_CAPACITY);
+    if (buffer == NULL) {
+        respond_text(client, 500, "Internal Server Error", "out of memory\n");
+        return;
+    }
+    sb_init(&sb, buffer, RESPONSE_JSON_CAPACITY);
+    count = rnsf_downloads_snapshot(jobs, RNSF_DOWNLOADS_MAX);
+
+    sb_appendf(&sb, "{\"root\":");
+    sb_json_string(&sb, rnsf_downloads_root());
+    sb_appendf(&sb, ",\"https\":%s,\"jobs\":[",
+               rnsf_downloads_https_supported() ? "true" : "false");
+    while (index < count) {
+        if (index > 0) {
+            sb_appendf(&sb, ",");
+        }
+        sb_job(&sb, &jobs[index]);
+        index++;
+    }
+    sb_appendf(&sb, "]}");
+
+    if (sb.overflow) {
+        free(buffer);
+        respond_text(client, 500, "Internal Server Error", "response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+    free(buffer);
+}
+
+static void handle_start(int client, const char *body, size_t body_length)
+{
+    char url[RNSF_DOWNLOAD_URL_MAX];
+    char filename[RNSF_DOWNLOAD_NAME_MAX];
+    char error[RNSF_DOWNLOAD_ERR_MAX];
+    int url_present = 0;
+    int name_present = 0;
+    int name_status;
+    int id;
+    rnsf_dl_job job;
+    char *buffer;
+
+    (void)body_length;
+    url[0] = '\0';
+    filename[0] = '\0';
+
+    if (json_get_string(body, "url", url, sizeof(url), &url_present) != 0 ||
+        !url_present || url[0] == '\0') {
+        respond_error(client, 400, "Bad Request",
+                      "a url field with a http(s) address is required");
+        return;
+    }
+    name_status = json_get_string(body, "filename", filename, sizeof(filename),
+                                  &name_present);
+    if (name_status < 0) {
+        respond_error(client, 400, "Bad Request",
+                      "filename must be a short plain string");
+        return;
+    }
+    if (name_status > 0) {
+        name_present = 0;
+    }
+
+    id = rnsf_downloads_start(url, name_present ? filename : NULL,
+                              error, sizeof(error));
+    if (id < 0) {
+        respond_error(client, 400, "Bad Request", error);
+        return;
+    }
+    if (rnsf_downloads_get(id, &job) != 0) {
+        respond_error(client, 500, "Internal Server Error",
+                      "job disappeared");
+        return;
+    }
+
+    buffer = (char *)malloc(4096);
+    if (buffer == NULL) {
+        respond_text(client, 500, "Internal Server Error", "out of memory\n");
+        return;
+    }
+    {
+        string_builder sb;
+        sb_init(&sb, buffer, 4096);
+        sb_appendf(&sb, "{\"job\":");
+        sb_job(&sb, &job);
+        sb_appendf(&sb, "}");
+        if (sb.overflow) {
+            free(buffer);
+            respond_text(client, 500, "Internal Server Error",
+                         "response too large\n");
+            return;
+        }
+        respond_json(client, 201, "Created", sb.data);
+    }
+    free(buffer);
+}
+
+static void handle_cancel(int client, int id)
+{
+    rnsf_dl_job job;
+    char buffer[4096];
+    string_builder sb;
+
+    if (rnsf_downloads_get(id, &job) != 0) {
+        respond_error(client, 404, "Not Found", "no such download");
+        return;
+    }
+    (void)rnsf_downloads_cancel(id);
+    if (rnsf_downloads_get(id, &job) != 0) {
+        respond_error(client, 404, "Not Found", "no such download");
+        return;
+    }
+    sb_init(&sb, buffer, sizeof(buffer));
+    sb_appendf(&sb, "{\"job\":");
+    sb_job(&sb, &job);
+    sb_appendf(&sb, "}");
+    if (sb.overflow) {
+        respond_text(client, 500, "Internal Server Error", "response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+}
+
+static void handle_remove(int client, int id)
+{
+    int result = rnsf_downloads_remove(id);
+
+    if (result == -1) {
+        respond_error(client, 404, "Not Found", "no such download");
+        return;
+    }
+    if (result == -2) {
+        respond_error(client, 409, "Conflict",
+                      "download is still queued or running");
+        return;
+    }
+    respond(client, 204, "No Content", "text/plain; charset=utf-8", NULL, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Request dispatch                                                     */
+/* ------------------------------------------------------------------ */
+
+static int path_id(const char *path, const char *prefix, int *id,
+                   const char **suffix)
+{
+    size_t prefix_length = strlen(prefix);
+    const char *cursor;
+    char *end = NULL;
+    long value;
+
+    if (strncmp(path, prefix, prefix_length) != 0) {
+        return 0;
+    }
+    cursor = path + prefix_length;
+    if (*cursor < '0' || *cursor > '9') {
+        return 0;
+    }
+    value = strtol(cursor, &end, 10);
+    if (end == cursor || value <= 0 || value > 1000000000L) {
+        return 0;
+    }
+    *id = (int)value;
+    *suffix = end;
+    return 1;
+}
+
 static void serve_client(int client)
 {
-    char request[REQUEST_CAPACITY];
+    char header[REQUEST_HEADER_CAPACITY];
+    char body[REQUEST_BODY_CAPACITY + 1];
     char method[8] = {0};
-    char path[256] = {0};
+    char path[512] = {0};
+    const char *header_end = NULL;
+    const char *content_length_value;
     size_t used = 0;
+    size_t body_length = 0;
 
-    while (used < sizeof(request) - 1) {
-        ssize_t count = recv(client, request + used, sizeof(request) - used - 1, 0);
+    memset(body, 0, sizeof(body));
+
+    while (used < sizeof(header) - 1) {
+        ssize_t count = recv(client, header + used, sizeof(header) - used - 1, 0);
         if (count < 0) {
             if (errno == EINTR) {
                 continue;
@@ -84,35 +536,103 @@ static void serve_client(int client)
             return;
         }
         used += (size_t)count;
-        request[used] = '\0';
-        if (strstr(request, "\r\n\r\n") != NULL) {
+        header[used] = '\0';
+        header_end = strstr(header, "\r\n\r\n");
+        if (header_end != NULL) {
+            break;
+        }
+        header_end = strstr(header, "\n\n");
+        if (header_end != NULL) {
             break;
         }
     }
 
-    if (sscanf(request, "%7s %255s", method, path) != 2) {
-        static const char bad_request[] = "Bad request\n";
-        respond(client, 400, "Bad Request", "text/plain; charset=utf-8",
-                bad_request, sizeof(bad_request) - 1);
+    if (header_end == NULL) {
+        respond_text(client, 400, "Bad Request", "Bad request\n");
         return;
     }
 
-    if (strcmp(method, "GET") != 0) {
-        static const char method_not_allowed[] = "Only GET is supported in this build.\n";
-        respond(client, 405, "Method Not Allowed", "text/plain; charset=utf-8",
-                method_not_allowed, sizeof(method_not_allowed) - 1);
+    if (sscanf(header, "%7s %511s", method, path) != 2) {
+        respond_text(client, 400, "Bad Request", "Bad request\n");
         return;
     }
 
+    {
+        char *query = strchr(path, '?');
+        if (query != NULL) {
+            *query = '\0';
+        }
+    }
+
+    /* Optional request body (JSON) for POST. */
+    content_length_value = find_header(header, "Content-Length:");
+    if (content_length_value != NULL) {
+        char *end = NULL;
+        unsigned long value = strtoul(content_length_value, &end, 10);
+        if (end == content_length_value || value > REQUEST_BODY_CAPACITY) {
+            respond_text(client, 413, "Payload Too Large",
+                         "request body too large\n");
+            return;
+        }        body_length = (size_t)value;
+    }
+
+    if (body_length > 0) {
+        const char *body_start = strstr(header, "\r\n\r\n");
+        size_t already;
+
+        if (body_start == NULL) {
+            body_start = strstr(header, "\n\n");
+        }
+        if (body_start == NULL) {
+            respond_text(client, 400, "Bad Request", "Bad request\n");
+            return;
+        }
+        body_start += (*body_start == '\r') ? 4 : 2;
+        already = (size_t)(header + used - body_start);
+        if (already > body_length) {
+            already = body_length;
+        }
+        if (already > 0) {
+            memcpy(body, body_start, already);
+        }
+        while (already < body_length) {
+            ssize_t count = recv(client, body + already,
+                                 body_length - already, 0);
+            if (count < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                respond_text(client, 400, "Bad Request", "Bad request\n");
+                return;
+            }
+            if (count == 0) {
+                respond_text(client, 400, "Bad Request", "Bad request\n");
+                return;
+            }
+            already += (size_t)count;
+        }
+        body[body_length] = '\0';
+    }
+
+    /* Exact UI paths. */
     if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
+        if (strcmp(method, "GET") != 0) {
+            respond_text(client, 405, "Method Not Allowed",
+                         "Only GET is supported for the dashboard.\n");
+            return;
+        }
         respond(client, 200, "OK", "text/html; charset=utf-8",
                 rnsf_index_html, rnsf_index_html_length);
         return;
     }
 
     if (strcmp(path, "/api/health") == 0) {
-        respond(client, 200, "OK", "application/json; charset=utf-8",
-                health_json, sizeof(health_json) - 1);
+        if (strcmp(method, "GET") != 0) {
+            respond_text(client, 405, "Method Not Allowed",
+                         "Only GET is supported here.\n");
+            return;
+        }
+        handle_health(client);
         return;
     }
 
@@ -121,9 +641,47 @@ static void serve_client(int client)
         return;
     }
 
-    static const char not_found[] = "Not found\n";
-    respond(client, 404, "Not Found", "text/plain; charset=utf-8",
-            not_found, sizeof(not_found) - 1);
+    if (strcmp(path, "/api/downloads") == 0) {
+        if (strcmp(method, "GET") == 0) {
+            handle_list(client);
+            return;
+        }
+        if (strcmp(method, "POST") == 0) {
+            handle_start(client, body, body_length);
+            return;
+        }
+        respond_text(client, 405, "Method Not Allowed",
+                     "Use GET to list or POST to start a download.\n");
+        return;
+    }
+
+    {
+        int id = 0;
+        const char *suffix = NULL;
+
+        if (path_id(path, "/api/downloads/", &id, &suffix)) {
+            if (strcmp(suffix, "/cancel") == 0) {
+                if (strcmp(method, "POST") != 0) {
+                    respond_text(client, 405, "Method Not Allowed",
+                                 "Use POST to cancel a download.\n");
+                    return;
+                }
+                handle_cancel(client, id);
+                return;
+            }
+            if (suffix[0] == '\0') {
+                if (strcmp(method, "DELETE") != 0) {
+                    respond_text(client, 405, "Method Not Allowed",
+                                 "Use DELETE to remove a finished download.\n");
+                    return;
+                }
+                handle_remove(client, id);
+                return;
+            }
+        }
+    }
+
+    respond_text(client, 404, "Not Found", "Not found\n");
 }
 
 int http_server_run(unsigned short port)
@@ -164,7 +722,11 @@ int http_server_run(unsigned short port)
         return 1;
     }
 
-    printf("RomNotSoFun 0.1.0 listening on port %u\n", (unsigned int)port);
+    printf("RomNotSoFun %s listening on port %u\n", health_version,
+           (unsigned int)port);
+    printf("HTTPS downloads: %s\n",
+           rnsf_downloads_https_supported() ? "enabled" : "disabled (make deps)");
+    printf("Download root: %s\n", rnsf_downloads_root());
     printf("Open http://<PS5-LAN-IP>:%u from a device on the same network.\n",
            (unsigned int)port);
 

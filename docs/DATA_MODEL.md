@@ -2,6 +2,29 @@
 
 The initial service does not persist catalogue records yet. This document defines the shape to use when the local index is added.
 
+## Download job (in-memory, 0.2)
+
+Download jobs live only in process memory and disappear on restart. The API
+represents them as:
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `id` | integer | monotonically increasing job id |
+| `state` | enum | `queued`, `running`, `done`, `error`, or `canceled` |
+| `url` | string | the URL exactly as submitted |
+| `filename` | string | final on-disk name under the download root (sanitised; reflects collision renaming) |
+| `bytes_done` | integer | bytes written so far |
+| `bytes_total` | integer | `-1` until `Content-Length` is known, then fixed; set to `bytes_done` after completion when unknown |
+| `tls` | bool? | `null` for plain HTTP, `false` for unverified HTTPS, `true` for verified HTTPS |
+| `tls_note` | string? | present when verification was skipped (explains why) |
+| `error` | string? | failure message when `state` is `error` |
+| `created_at` | integer | Unix seconds when queued |
+| `finished_at` | integer? | Unix seconds when the job left `running` |
+
+The list endpoint also reports `root` (the download directory) and `https`
+(whether the build supports TLS). A durable download journal, if wanted later,
+should follow the same versioned-JSON conventions as the catalogue below.
+
 ## Archive item
 
 | Field | Type | Purpose |

@@ -1,22 +1,41 @@
 # RomNotSoFun
 
-A PS5 homebrew personal game-archive dashboard. The project is being built as a local-first preservation tool: it will catalogue files already present on storage you control, keep metadata and checksums, and help you verify your own archive copies.
+A PS5 homebrew personal game-archive dashboard with **in-app downloads**. The
+project is being built as a local-first preservation tool: it fetches files you
+ask for directly onto the console, catalogues content you already keep, and
+(eventually) tracks metadata and checksums for your own archive copies.
 
-**Current stage: 0.1 — payload + dashboard foundation.** The PS5 build is a small ELF payload that serves its web UI to a browser on the same network. It is not yet a native Home screen title, ROM downloader, emulator, package installer, or mount manager.
+**Current stage: 0.2 — in-app downloads.** The app runs as an ELF payload on
+the console: its dashboard and its downloads both happen on the PS5 itself. No
+PC and no side-serving web server is required — open the dashboard from any
+browser on your LAN (including the console's own browser) and fetched files are
+written straight to console storage.
 
 ## What exists now
 
-- A C11 HTTP service for the PS5 payload SDK.
-- A compact responsive dashboard served by the console.
-- A read-only `/api/health` endpoint.
-- A host build, so the UI/service can be smoke-tested on Linux before trying the console.
-- A generated UI header, so the payload does not depend on a fragile working directory for its web assets.
+- A C11 HTTP service for the PS5 payload SDK (port `7070`).
+- A responsive dashboard with Overview, Library, **Downloads** and Storage.
+- A download engine that runs **on the console**:
+  - `http://` and `https://` URLs (HTTPS via mbedTLS when built with `make deps`)
+  - background worker thread with a job queue, progress and cancellation
+  - redirects (up to 5), `Content-Length` and chunked transfer decoding
+  - safe filename derivation, collision avoidance, `.part` staging
+- A JSON API: health, download list, start, cancel and remove.
+- A host build and a smoke test that exercises plain HTTP **and** HTTPS
+  (strict verification failure, insecure mode, missing-CA behaviour, and a
+  trusted-CA success case) before anything is tried on the console.
 
-## Product direction
+## How to use it without a PC
 
-The planned library is content-neutral and local-first. It will index user-selected folders or attached storage, store descriptive metadata, calculate SHA-256 hashes, and track verification/backup status. The app itself will not host game files or depend on a pre-populated third-party game catalogue.
+1. Build and deploy the payload to your console (`make deploy`, see below).
+2. Open `http://<console-ip>:7070` from any browser on the same network — the
+   PS5's own built-in browser works, so the console is self-sufficient.
+3. In the **Downloads** tab, paste a direct file URL. The console itself fetches
+   the file and stores it under its download root (printed at startup, e.g.
+   `/data/RomNotSoFun/downloads` on the console, `./downloads` on a host build).
 
-The first milestone deliberately avoids destructive actions. Import, rename, delete, package installation, mounting, and emulator launching are not implemented in this foundation.
+Nothing is uploaded anywhere; the app only pulls the URLs you give it. Only
+download content you have the right to use.
 
 ## Build on Linux / WSL
 
@@ -24,7 +43,7 @@ Install the basic host tools:
 
 ```bash
 sudo apt update
-sudo apt install build-essential make python3 curl
+sudo apt install build-essential make python3 curl git openssl
 ```
 
 Build the host version and run it:
@@ -34,43 +53,88 @@ make host
 ./build/romnotsofun-host
 ```
 
-Open `http://127.0.0.1:7070` on the same machine. Stop the process with `Ctrl+C`.
+The first `make host` fetches and builds mbedTLS automatically (you can also
+run `make deps` yourself); this enables HTTPS downloads. Use
+`HOST_TLS=0 make host` for an HTTP-only build — it refuses `https://` URLs and
+reports `https: false` in the API. Open `http://127.0.0.1:7070` on the same
+machine. Stop the process with `Ctrl+C`.
 
 ## Build for PS5
 
-Install a current [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) release and set its location:
+Install a current [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
+release and set its location:
 
 ```bash
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 make ps5
 ```
 
-The output is `build/ps5/romnotsofun.elf`.
+`make ps5` cross-compiles mbedTLS for the console first (same `make deps`
+sources, built with the SDK toolchain) and then links it into the payload, so
+HTTPS works on the console out of the box. The output is
+`build/ps5/romnotsofun.elf`.
 
-With a compatible ELF loader already running on the console, deploy it using the SDK helper:
+With a compatible ELF loader already running on the console, deploy it using
+the SDK helper:
 
 ```bash
 make deploy PS5_HOST=192.168.1.100
 ```
 
-Then open `http://192.168.1.100:7070` from a device on the same LAN. Replace the example IP with the console's LAN address. The HTTP service currently listens on port `7070`; the ELF loader's port is a separate setting (`PS5_PORT`, default `9021`).
+Then open `http://192.168.1.100:7070` from a device on the same LAN (or the
+console's own browser). Replace the example IP with the console's LAN address.
+The HTTP service listens on port `7070`; the ELF loader's port is a separate
+setting (`PS5_PORT`, default `9021`).
 
-Firmware, loader, and SDK compatibility are separate from whether the host build succeeds. Validate the resulting ELF with the exact homebrew environment on the target console; this repository does not bundle an exploit, loader, firmware, or console keys.
+Firmware, loader, and SDK compatibility are separate from whether the host
+build succeeds. Validate the resulting ELF with the exact homebrew environment
+on the target console; this repository does not bundle an exploit, loader,
+firmware, or console keys.
+
+## HTTP API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/` | embedded dashboard |
+| `GET` | `/api/health` | name, version, status, `https` capability |
+| `GET` | `/api/downloads` | download root, capability, job list |
+| `POST` | `/api/downloads` | start a download: `{"url":"...","filename":"..."}` |
+| `POST` | `/api/downloads/<id>/cancel` | cancel a queued/running job |
+| `DELETE` | `/api/downloads/<id>` | remove a finished job |
+
+Job states: `queued`, `running`, `done`, `error`, `canceled`. `tls` is `null`
+for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
+`tls_note`), and `true` for a verified one.
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `RNSF_DOWNLOAD_DIR` | override the download root (default: `/data/RomNotSoFun/downloads` on the console, `./downloads` on a host) |
+| `RNSF_CA_BUNDLE` | PEM bundle used to verify HTTPS peers; `none` disables verification with an explicit note |
+| `RNSF_TLS_INSECURE` | set to `1` to skip certificate verification entirely (testing only) |
+
+Without any CA bundle, HTTPS still connects but is recorded as unverified and
+the dashboard shows a warning badge — the console does not ship a host CA file,
+so drop one at `/data/RomNotSoFun/ca-bundle.pem` or set `RNSF_CA_BUNDLE` to get
+full verification.
 
 ## Development commands
 
 ```bash
 make help       # list project targets
+make deps       # fetch + build mbedTLS (HTTPS support)
 make host       # build the PC smoke-test version
-make ps5        # cross-compile the PS5 payload
+make ps5        # cross-compile the PS5 payload (with console mbedTLS)
 make deploy     # build and send the payload to a reachable PS5 ELF loader
+make ui         # regenerate the embedded dashboard header
 make clean      # remove generated outputs
 ```
 
-To regenerate the embedded UI after editing `ui/index.html`:
+Run the test suite that CI uses:
 
 ```bash
-python3 tools/embed_ui.py ui/index.html src/web_ui.h
+make host && python3 tools/host-smoke.py build/romnotsofun-host
 ```
 
 ## Project layout
@@ -78,28 +142,42 @@ python3 tools/embed_ui.py ui/index.html src/web_ui.h
 ```text
 src/
   main.c            payload entry point
-  http_server.c     small allow-listed HTTP server
+  http_server.c     allow-listed HTTP server + download API
   http_server.h
+  downloads.c       background download engine (queue, HTTP client, storage)
+  downloads.h
+  tls.h             optional TLS surface (stubbed out without mbedTLS)
+  tls_mbedtls.c     mbedTLS backend
   web_ui.h          generated from ui/index.html
 ui/
   index.html        dashboard UI (no external JS/CSS dependencies)
 tools/
   embed_ui.py       embeds the UI into a C header
-  host-smoke.py     host HTTP smoke test
+  host-smoke.py     host HTTP + HTTPS smoke test
 docs/
   ARCHITECTURE.md
   DATA_MODEL.md
   ROADMAP.md
+deps/               cloned mbedTLS (gitignored)
 Makefile            host and PS5 build entry points
 Makefile.ps5        PS5 Payload SDK build
 ```
 
 ## Network and data safety
 
-The server binds to the console's network interfaces so another device on your LAN can open the dashboard. Keep it on a trusted local network and do not forward port `7070` to the public internet. The current service exposes only the dashboard and a health response; it has no file-write or remote-download API.
+The server binds to the console's network interfaces so another device on your
+LAN can open the dashboard. Keep it on a trusted local network and do not
+forward port `7070` to the public internet. The service has no authentication:
+anyone who can reach the port can queue downloads to the console's storage.
+The download engine fetches only what you ask it to, follows a bounded number
+of redirects, and never serves arbitrary files back out of storage.
 
-See [Architecture](docs/ARCHITECTURE.md), [Data model](docs/DATA_MODEL.md), and [Roadmap](docs/ROADMAP.md).
+See [Architecture](docs/ARCHITECTURE.md), [Data model](docs/DATA_MODEL.md), and
+[Roadmap](docs/ROADMAP.md).
 
 ## License
 
-The project code is licensed under the MIT License. The PS5 Payload SDK is a separate dependency with its own license and is not vendored here.
+The project code is licensed under the MIT License. mbedTLS (used for HTTPS) is
+a separate dependency under its own license and is not vendored here — it is
+fetched at build time by `make deps`. The PS5 Payload SDK is a separate
+dependency with its own license and is not vendored here.

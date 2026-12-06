@@ -5,3 +5,5 @@ src/web_ui.h
 *.d
 .DS_Store
 Thumbs.db
+deps/
+downloads/
