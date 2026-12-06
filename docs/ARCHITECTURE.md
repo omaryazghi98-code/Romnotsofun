@@ -22,8 +22,8 @@ PS5 ELF payload (or host binary)
 
 Browser on the same LAN (or the console's own browser)
   └── HTML + CSS + vanilla JavaScript, polls the API once per second
-        └── Store tab renders catalog.json (cover grid, search, sort) and
-            queues items through POST /api/downloads
+        └── Store tab renders metadata references and authorized file entries;
+            only entries with an explicit direct-file URL can be queued
 ```
 
 The dashboard is embedded into the ELF at build time. This keeps deployment to
@@ -76,9 +76,20 @@ The catalog is a plain `catalog.json` the user maintains — the server never
 fetches it from the network and never rewrites it. Resolution order:
 `RNSF_CATALOG_FILE`, then `<download root>/../catalog.json` (console-friendly),
 then `./catalog.json`. Responses are capped at 2 MB, must look like JSON, and
-are passed through byte-for-byte; item filtering (title/url present) happens
-in the browser. Cover images are loaded by the browser directly from the URLs
-in the file, so the payload never proxies third-party images.
+are passed through byte-for-byte; item filtering (title present) happens in the browser. Metadata-only records
+may include source_url, cover, description, platform, region and publisher.
+They render a View listing link, not a download action. A separate direct-file
+url is optional and only enables Download when the user has supplied a URL they
+are authorized to use. Cover images are loaded by the browser directly.
+
+## Metadata catalogue import
+
+The Python catalogue builder is a separate offline tool. It accepts a text list
+of RomsFun listing URLs or HTML pages manually saved by the user, extracts
+canonical URL and available page metadata, and writes a versioned JSON file.
+It does not crawl RomsFun, request download pages, resolve file-hosting URLs,
+or bypass anti-bot controls. This keeps the PS5 payload free of a third-party
+scraper and keeps metadata import outside the console's request loop.
 
 ## HTTP boundary
 
