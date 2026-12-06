@@ -1,0 +1,7 @@
+build/
+src/web_ui.h
+*.elf
+*.o
+*.d
+.DS_Store
+Thumbs.db

@@ -1,0 +1,25 @@
+ifndef PS5_PAYLOAD_SDK
+$(error PS5_PAYLOAD_SDK is undefined. Set it to your ps5-payload-sdk directory.)
+endif
+
+PS5_HOST ?= ps5
+PS5_PORT ?= 9021
+include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
+
+ELF := build/ps5/romnotsofun.elf
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isrc
+SOURCES := src/main.c src/http_server.c
+
+.PHONY: all deploy clean
+
+all: $(ELF)
+
+$(ELF): $(SOURCES) src/http_server.h src/web_ui.h
+	@mkdir -p build/ps5
+	$(CC) $(CFLAGS) -o $@ $(SOURCES)
+
+deploy: $(ELF)
+	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $(ELF)
+
+clean:
+	rm -f $(ELF)
