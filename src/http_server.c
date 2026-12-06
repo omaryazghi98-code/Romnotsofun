@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define REQUEST_HEADER_CAPACITY 8192
@@ -863,6 +864,20 @@ int http_server_run(unsigned short port)
             }
             perror("accept");
             continue;
+        }
+        /*
+         * The server is intentionally single-threaded. Bound each accepted
+         * client's blocking I/O so an idle or stalled LAN client cannot hold
+         * the request loop indefinitely.
+         */
+        {
+            struct timeval timeout;
+            timeout.tv_sec = 5;
+            timeout.tv_usec = 0;
+            (void)setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+                             &timeout, sizeof(timeout));
+            (void)setsockopt(client, SOL_SOCKET, SO_SNDTIMEO,
+                             &timeout, sizeof(timeout));
         }
         serve_client(client);
         close(client);
