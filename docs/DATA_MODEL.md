@@ -12,7 +12,14 @@ The Store reads this file directly; the server passes it through untouched.
 | `version` | integer? | format version, currently `1` |
 | `items` | array | catalog entries |
 | `items[].title` | string | **required** display title |
-| `items[].url` | string | **required** direct file URL for the download engine |
+| `items[].url` | string? | optional direct file URL; only present for user-authorized downloads |
+| `items[].source_url` | string? | source listing/reference URL for metadata-only cards |
+| `items[].source` | string? | metadata provider label |
+| `items[].ownership_verified` | boolean? | user-maintained ownership flag; imported records default to `false` |
+| `items[].description` | string? | short game description |
+| `items[].release_date` | string? | release date when available |
+| `items[].publisher` | string? | publisher when available |
+| `items[].developer` | string? | developer when available |
 | `items[].platform` | string? | platform chip (`PS5`, `PS4`, …) |
 | `items[].genre` | string? | genre chip, also searchable |
 | `items[].size` | integer? | expected size in bytes (shown via `fmtBytes`) |
@@ -20,9 +27,10 @@ The Store reads this file directly; the server passes it through untouched.
 | `items[].file` | string? | suggested filename passed to the download engine |
 | `items[].notes` | string? | short free-text line on the card |
 
-Items missing `title` or `url` are skipped by the UI. The server enforces a2 MB
-file cap and a JSON-shaped payload, nothing more — see
-`examples/catalog.sample.json`.
+Items missing `title` are skipped by the UI. An item with `source_url` but no
+`url` is metadata-only and renders a View listing action. Only an explicit
+`url` field renders a Download action. The server enforces a 2 MB file cap and
+a JSON-shaped payload, nothing more — see the two examples in `examples/`.
 
 ## Download job (in-memory, 0.2)
 
