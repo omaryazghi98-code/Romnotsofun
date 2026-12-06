@@ -5,6 +5,8 @@ HOST_CC ?= cc
 HOST_CFLAGS ?= -std=c11 -O2 -Wall -Wextra -Wpedantic -Werror
 HOST_ELF := build/romnotsofun-host
 UI_HEADER := src/web_ui.h
+PS5_HOST ?= ps5
+PS5_PORT ?= 9021
 
 .PHONY: all help host ps5 deploy clean ui
 
