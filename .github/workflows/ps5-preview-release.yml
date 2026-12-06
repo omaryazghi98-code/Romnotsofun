@@ -1,0 +1,156 @@
+name: Build PS5 preview release
+
+on:
+  push:
+    branches:
+      - arena/ac29a259-romnotsofun
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: romnotsofun-preview-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out exact source revision
+        uses: actions/checkout@v4
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl git make python3 unzip zip
+
+      - name: Build host version and run HTTP/HTTPS integration tests
+        run: |
+          make host
+          python3 tools/host-smoke.py build/romnotsofun-host
+
+      - name: Download pinned PS5 Payload SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip \
+            --output /tmp/ps5-payload-sdk.zip
+          echo "2993a69e52fea04a32bf1753318fc60b3f918ab635bdf946870e7d1849557bb2  /tmp/ps5-payload-sdk.zip" | sha256sum --check
+          sudo unzip -q /tmp/ps5-payload-sdk.zip -d /opt
+          test -x /opt/ps5-payload-sdk/bin/prospero-clang
+          test -f /opt/ps5-payload-sdk/toolchain/prospero.mk
+
+      - name: Cross-compile PS5 payload with HTTPS support
+        run: make ps5 PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+
+      - name: Inspect and package release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s build/ps5/romnotsofun.elf
+          file build/ps5/romnotsofun.elf
+          readelf -h build/ps5/romnotsofun.elf
+          mkdir -p dist/staging/RomNotSoFun-0.3.0-rc.1/docs dist/assets
+          cp build/ps5/romnotsofun.elf dist/staging/RomNotSoFun-0.3.0-rc.1/
+          cp README.md LICENSE dist/staging/RomNotSoFun-0.3.0-rc.1/
+          cp examples/catalog.sample.json dist/staging/RomNotSoFun-0.3.0-rc.1/
+          cp docs/ARCHITECTURE.md docs/DATA_MODEL.md docs/ROADMAP.md dist/staging/RomNotSoFun-0.3.0-rc.1/docs/
+          cat > dist/staging/RomNotSoFun-0.3.0-rc.1/BUILD-INFO.txt <<'EOF'
+          RomNotSoFun 0.3.0-rc.1
+          Artifact: PS5 ELF payload
+          PS5 Payload SDK: v0.50
+          mbedTLS: v3.6.4
+          Source commit: ${GITHUB_SHA}
+          Host HTTP/HTTPS integration tests: passed
+          PS5 cross-compilation: passed
+          PS5 hardware launch: not yet verified
+          EOF
+          cp build/ps5/romnotsofun.elf dist/assets/RomNotSoFun-v0.3.0-rc.1-PS5.elf
+          (cd dist/staging && zip -qr ../assets/RomNotSoFun-v0.3.0-rc.1-PS5.zip RomNotSoFun-0.3.0-rc.1)
+          (cd dist/assets && sha256sum RomNotSoFun-v0.3.0-rc.1-PS5.elf RomNotSoFun-v0.3.0-rc.1-PS5.zip > SHA256SUMS)
+          ls -lh dist/assets
+
+      - name: Retain the build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RomNotSoFun-v0.3.0-rc.1
+          path: dist/assets/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub prerelease
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: v0.3.0-rc.1
+        with:
+          script: |
+            const fs = require('fs');
+            const tag = process.env.RELEASE_TAG;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              throw new Error('Refusing to overwrite existing release ' + tag + '; use a new version tag.');
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
+            const body = [
+              '## RomNotSoFun 0.3.0 release candidate 1',
+              '',
+              'This is a preview build. CI host integration tests passed with mbedTLS enabled, and the PS5 ELF cross-compilation completed successfully using PS5 Payload SDK v0.50.',
+              '',
+              '### Included',
+              '- PS5 ELF payload with the in-app dashboard.',
+              '- User-maintained Store catalog (catalog.json) with search, sorting and cover display.',
+              '- On-console HTTP/HTTPS download queue with progress, cancellation, redirect handling and staged .part files.',
+              '- mbedTLS v3.6.4; HTTPS certificate verification uses a configured or discovered CA bundle. When no CA bundle is present, the app reports that HTTPS is unverified.',
+              '',
+              '### Not yet verified',
+              '- The payload has not yet been launched on physical PS5 hardware. Firmware, loader and runtime compatibility must be tested on the target setup.',
+              '- Library scanning, checksum verification, package installation, mounting and emulator launching are not included in this release.',
+              '',
+              '### Network note',
+              '- The dashboard currently has no authentication. Run it only on a trusted private LAN and do not expose port 7070 to the public internet.',
+              '',
+              'Download the ZIP for the ELF plus setup/docs, or the standalone ELF. Verify either asset with SHA256SUMS.'
+            ].join('\n');
+
+            const created = await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tag,
+              target_commitish: context.sha,
+              name: 'RomNotSoFun v0.3.0-rc.1 - PS5 payload preview',
+              body,
+              draft: false,
+              prerelease: true
+            });
+            const release = created.data;
+
+            const assets = [
+              ['RomNotSoFun-v0.3.0-rc.1-PS5.elf', 'application/octet-stream'],
+              ['RomNotSoFun-v0.3.0-rc.1-PS5.zip', 'application/zip'],
+              ['SHA256SUMS', 'text/plain']
+            ];
+
+            for (const [name, contentType] of assets) {
+              const filePath = 'dist/assets/' + name;
+              const data = fs.readFileSync(filePath);
+              await github.rest.repos.uploadReleaseAsset({
+                owner,
+                repo,
+                release_id: release.id,
+                name,
+                data,
+                headers: {
+                  'content-type': contentType,
+                  'content-length': data.length
+                }
+              });
+            }
+
+            core.notice('Published ' + tag + ': ' + release.html_url);
