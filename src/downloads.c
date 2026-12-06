@@ -1207,6 +1207,17 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
         int transfer = transfer_body(&conn, &buffer, file, job, content_length,
                                      transfer_encoding, err, err_size,
                                      &canceled_now);
+        /*
+         * Flush userspace buffers and persist the staged file before it is
+         * promoted to its final name. A successful close alone does not
+         * guarantee the archive has reached durable storage.
+         */
+        if (transfer == 0 && !canceled_now) {
+            if (fflush(file) != 0 || fsync(fileno(file)) != 0) {
+                snprintf(err, err_size, "could not persist download (disk full or I/O error)");
+                transfer = -1;
+            }
+        }
         if (fclose(file) != 0 && transfer == 0 && !canceled_now) {
             snprintf(err, err_size, "write failed (disk full?)");
             transfer = -1;
