@@ -239,7 +239,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     _, health = request_json(base + "/api/health")
     assert health["name"] == "RomNotSoFun"
     assert health["status"] == "ok"
-    assert health["version"] == "0.2.0"
+    assert health["version"] == "0.3.0"
     assert health["https"] is tls_capable
 
     with urllib.request.urlopen(base + "/", timeout=2) as response:
@@ -247,17 +247,33 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert "RomNotSoFun" in html
     assert "Your library starts here" in html
     assert "Downloads" in html
+    assert "Store" in html
 
     # Method and route discipline.
     assert expect_error(base + "/", method="POST") == 405
     assert expect_error(base + "/nope") == 404
     assert expect_error(base + "/api/health", method="DELETE") == 405
+    assert expect_error(base + "/api/catalog", method="POST") == 405
 
     # List starts empty and reports the configured root.
     _, listing = request_json(base + "/api/downloads")
     assert listing["root"] == str(app.download_dir), listing["root"]
     assert listing["https"] is tls_capable
     assert listing["jobs"] == []
+
+    # Catalog endpoint serves the configured file.
+    with urllib.request.urlopen(base + "/api/catalog", timeout=2) as response:
+        catalog = json.loads(response.read().decode("utf-8"))
+    assert catalog["name"] == "Test Catalog", catalog
+    # The server passes the file through unmodified (the UI filters items).
+    assert len(catalog["items"]) == 3, catalog
+
+    # The store path: take an item from the catalog and download it.
+    item = catalog["items"][0]
+    job = start_download(base, item["url"], filename=item.get("file"))
+    job = wait_for_job(job["id"], {"done"})
+    assert job["filename"] == "store-copy.bin", job["filename"]
+    assert_payload(app.download_dir / "store-copy.bin")
 
     # Request validation.
     assert expect_error(base + "/api/downloads", method="POST", body={}) == 400
@@ -351,9 +367,11 @@ def phase_insecure_https(app: AppProcess, https_port: int, tls_capable: bool) ->
 
 
 def phase_no_ca(app: AppProcess, https_port: int, tls_capable: bool) -> None:
+    base = app.base
+    # No RNSF_CATALOG_FILE and no catalog.json on disk -> honest404.
+    assert expect_error(base + "/api/catalog") == 404
     if not (tls_capable and https_port):
         return
-    base = app.base
     job = start_download(base, f"https://127.0.0.1:{https_port}/file.bin")
     job = wait_for_job(job["id"], {"done"}, timeout=15)
     assert job["tls"] is False
@@ -384,12 +402,41 @@ def main() -> int:
 
     origin_handle, http_port, https_port, cert_dir = start_origin()
     download_root = Path(tempfile.mkdtemp(prefix="rnsf-dl-"))
+    catalog_dir = Path(tempfile.mkdtemp(prefix="rnsf-cat-"))
+    catalog_path = catalog_dir / "catalog.json"
+    catalog_path.write_text(
+        json.dumps({
+            "name": "Test Catalog",
+            "version": 1,
+            "items": [
+                {
+                    "title": "Store Item One",
+                    "url": f"http://127.0.0.1:{http_port}/file.bin",
+                    "platform": "PS5",
+                    "genre": "Test",
+                    "size": len(PAYLOAD),
+                    "cover": "",
+                    "file": "store-copy.bin",
+                },
+                {
+                    "title": "Store Item Two",
+                    "url": f"http://127.0.0.1:{http_port}/chunked",
+                    "platform": "PS4",
+                    "genre": "Test",
+                    "size": len(PAYLOAD),
+                },
+                {"url": "http://127.0.0.1:%d/missing" % http_port},
+            ],
+        }),
+        encoding="utf-8",
+    )
     tls_capable = False
 
     try:
         # Phase A: strict TLS verification, all plain-HTTP behaviour.
         print("phase A: dashboard + plain HTTP + strict TLS checks")
-        app = AppProcess({}, download_root)
+        app = AppProcess({"RNSF_CATALOG_FILE": str(catalog_path)},
+                         download_root)
         try:
             _, health = request_json(app.base + "/api/health")
             tls_capable = bool(health["https"])
@@ -428,11 +475,22 @@ def main() -> int:
                 finally:
                     app.stop()
 
+        # Catalog validation: non-JSON content is rejected with400.
+        print("phase E: malformed catalog rejected")
+        bad_catalog = catalog_dir / "bad.json"
+        bad_catalog.write_text("definitely not json", encoding="utf-8")
+        app = AppProcess({"RNSF_CATALOG_FILE": str(bad_catalog)}, download_root)
+        try:
+            assert expect_error(app.base + "/api/catalog") == 400
+        finally:
+            app.stop()
+
         print("Host smoke test passed.")
         return 0
     finally:
         origin_handle.shutdown()
         shutil.rmtree(download_root, ignore_errors=True)
+        shutil.rmtree(catalog_dir, ignore_errors=True)
         if cert_dir is not None:
             shutil.rmtree(cert_dir, ignore_errors=True)
 

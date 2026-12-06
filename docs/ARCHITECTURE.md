@@ -7,6 +7,7 @@ PS5 ELF payload (or host binary)
   └── small HTTP server (C11, port 7070)
         ├── GET  /                     embedded dashboard HTML
         ├── GET  /api/health           service/version/capability status
+        ├── GET  /api/catalog          raw catalog.json for the Store tab
         ├── GET  /api/downloads        job list + download root
         ├── POST /api/downloads        queue a new download
         ├── POST /api/downloads/<id>/cancel
@@ -21,6 +22,8 @@ PS5 ELF payload (or host binary)
 
 Browser on the same LAN (or the console's own browser)
   └── HTML + CSS + vanilla JavaScript, polls the API once per second
+        └── Store tab renders catalog.json (cover grid, search, sort) and
+            queues items through POST /api/downloads
 ```
 
 The dashboard is embedded into the ELF at build time. This keeps deployment to
@@ -66,6 +69,16 @@ console storage directly, so the console needs no PC or side server.
 - Bounded work: stream large files in fixed-size chunks; never load a multi-gigabyte image into memory.
 - Explicit confirmation: any future move, delete, restore, mount, or install operation needs a preview and confirmation step.
 - Firmware-aware: platform calls are isolated behind adapters and report unsupported operations rather than silently guessing.
+
+## Store catalog
+
+The catalog is a plain `catalog.json` the user maintains — the server never
+fetches it from the network and never rewrites it. Resolution order:
+`RNSF_CATALOG_FILE`, then `<download root>/../catalog.json` (console-friendly),
+then `./catalog.json`. Responses are capped at 2 MB, must look like JSON, and
+are passed through byte-for-byte; item filtering (title/url present) happens
+in the browser. Cover images are loaded by the browser directly from the URLs
+in the file, so the payload never proxies third-party images.
 
 ## HTTP boundary
 

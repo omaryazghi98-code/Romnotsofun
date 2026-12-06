@@ -1,0 +1,36 @@
+{
+  "name": "My Collection",
+  "version": 1,
+  "items": [
+    {
+      "title": "Example Homebrew Title",
+      "url": "https://your-host.example/files/example.pkg",
+      "platform": "PS5",
+      "genre": "Homebrew",
+      "size": 10485760,
+      "cover": "https://your-host.example/covers/example.jpg",
+      "file": "example.pkg",
+      "notes": "Replace these placeholders with files you have the right to download."
+    },
+    {
+      "title": "Example Backup Rip",
+      "url": "https://your-host.example/rips/game-backup.pkg",
+      "platform": "PS4",
+      "genre": "Backup",
+      "size": 2147483648,
+      "cover": "",
+      "file": "game-backup.pkg",
+      "notes": "A file ripped from media you own, hosted on your own storage."
+    },
+    {
+      "title": "Public Domain Classic",
+      "url": "https://your-host.example/public-domain/classic.zip",
+      "platform": "PS5",
+      "genre": "Classic",
+      "size": 52428800,
+      "cover": "https://your-host.example/covers/classic.jpg",
+      "file": "classic.zip",
+      "notes": ""
+    }
+  ]
+}

@@ -2,6 +2,28 @@
 
 The initial service does not persist catalogue records yet. This document defines the shape to use when the local index is added.
 
+## Store catalog item (`catalog.json`,0.3)
+
+The Store reads this file directly; the server passes it through untouched.
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `name` | string? | collection display name shown in the Store toolbar |
+| `version` | integer? | format version, currently `1` |
+| `items` | array | catalog entries |
+| `items[].title` | string | **required** display title |
+| `items[].url` | string | **required** direct file URL for the download engine |
+| `items[].platform` | string? | platform chip (`PS5`, `PS4`, …) |
+| `items[].genre` | string? | genre chip, also searchable |
+| `items[].size` | integer? | expected size in bytes (shown via `fmtBytes`) |
+| `items[].cover` | string? | cover image URL loaded by the browser |
+| `items[].file` | string? | suggested filename passed to the download engine |
+| `items[].notes` | string? | short free-text line on the card |
+
+Items missing `title` or `url` are skipped by the UI. The server enforces a2 MB
+file cap and a JSON-shaped payload, nothing more — see
+`examples/catalog.sample.json`.
+
 ## Download job (in-memory, 0.2)
 
 Download jobs live only in process memory and disappear on restart. The API

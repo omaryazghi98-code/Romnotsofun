@@ -5,16 +5,21 @@ project is being built as a local-first preservation tool: it fetches files you
 ask for directly onto the console, catalogues content you already keep, and
 (eventually) tracks metadata and checksums for your own archive copies.
 
-**Current stage: 0.2 — in-app downloads.** The app runs as an ELF payload on
-the console: its dashboard and its downloads both happen on the PS5 itself. No
-PC and no side-serving web server is required — open the dashboard from any
-browser on your LAN (including the console's own browser) and fetched files are
-written straight to console storage.
+**Current stage: 0.3 — store catalog + in-app downloads.** The app runs as an
+ELF payload on the console: its dashboard, its store and its downloads all
+happen on the PS5 itself. No PC and no side-serving web server is required —
+open the dashboard from any browser on your LAN (including the console's own
+browser) and fetched files are written straight to console storage.
 
 ## What exists now
 
 - A C11 HTTP service for the PS5 payload SDK (port `7070`).
 - A responsive dashboard with Overview, Library, **Downloads** and Storage.
+- A **Store** tab that browses a `catalog.json` you control (covers, search,
+  sort) and queues one-click downloads through the same engine:
+  - homebrew, freeware, public-domain classics, or files you backed up yourself
+  - see [`examples/catalog.sample.json`](examples/catalog.sample.json) for the
+    format
 - A download engine that runs **on the console**:
   - `http://` and `https://` URLs (HTTPS via mbedTLS when built with `make deps`)
   - background worker thread with a job queue, progress and cancellation
@@ -97,6 +102,7 @@ firmware, or console keys.
 | --- | --- | --- |
 | `GET` | `/` | embedded dashboard |
 | `GET` | `/api/health` | name, version, status, `https` capability |
+| `GET` | `/api/catalog` | raw `catalog.json` for the Store tab (≤ 2 MB) |
 | `GET` | `/api/downloads` | download root, capability, job list |
 | `POST` | `/api/downloads` | start a download: `{"url":"...","filename":"..."}` |
 | `POST` | `/api/downloads/<id>/cancel` | cancel a queued/running job |
@@ -111,6 +117,7 @@ for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
 | Variable | Effect |
 | --- | --- |
 | `RNSF_DOWNLOAD_DIR` | override the download root (default: `/data/RomNotSoFun/downloads` on the console, `./downloads` on a host) |
+| `RNSF_CATALOG_FILE` | path to the Store's `catalog.json` (default: `<download root>/../catalog.json`, then `./catalog.json`) |
 | `RNSF_CA_BUNDLE` | PEM bundle used to verify HTTPS peers; `none` disables verification with an explicit note |
 | `RNSF_TLS_INSECURE` | set to `1` to skip certificate verification entirely (testing only) |
 
@@ -118,6 +125,38 @@ Without any CA bundle, HTTPS still connects but is recorded as unverified and
 the dashboard shows a warning badge — the console does not ship a host CA file,
 so drop one at `/data/RomNotSoFun/ca-bundle.pem` or set `RNSF_CA_BUNDLE` to get
 full verification.
+
+## Store catalog format
+
+The Store tab reads a single JSON file you write yourself. Copy
+`examples/catalog.sample.json`, replace the placeholders with files you have
+the right to download (your own rips, homebrew, freeware), and point
+`RNSF_CATALOG_FILE` at it — or drop it next to the download root as
+`catalog.json` (on the console: `/data/RomNotSoFun/catalog.json`).
+
+```json
+{
+  "name": "My Collection",
+  "items": [
+    {
+      "title": "Example Title",
+      "url": "https://your-host.example/file.pkg",
+      "platform": "PS5",
+      "genre": "Homebrew",
+      "size": 10485760,
+      "cover": "https://your-host.example/cover.jpg",
+      "file": "example.pkg",
+      "notes": "optional"
+    }
+  ]
+}
+```
+
+Required fields per item: `title` and `url`. Everything else is optional and
+shown in the grid when present. The server passes the file through unchanged
+(the UI skips items missing a title or URL), rejects files over 2 MB or that
+are not JSON, and never fetches the catalog itself — covers are loaded directly
+by the browser.
 
 ## Development commands
 
@@ -151,6 +190,8 @@ src/
   web_ui.h          generated from ui/index.html
 ui/
   index.html        dashboard UI (no external JS/CSS dependencies)
+examples/
+  catalog.sample.json  template for the Store catalog
 tools/
   embed_ui.py       embeds the UI into a C header
   host-smoke.py     host HTTP + HTTPS smoke test

@@ -21,7 +21,18 @@
 - [ ] Launch the payload on real hardware and fetch a file from the console's own browser
 - [ ] Resume support for interrupted downloads
 
-## 0.3 — local library index
+## 0.3 — store catalog
+
+- [x] `catalog.json` format (title/url/platform/genre/size/cover/file/notes)
+- [x] `GET /api/catalog` endpoint with size cap, JSON sanity check and
+      `RNSF_CATALOG_FILE` / console-path / cwd resolution
+- [x] Store tab: cover grid, search, sort, one-click download into the engine
+- [x] Sample catalog template and smoke-test coverage (serve, download,
+     404 when missing,400 when malformed)
+- [ ] Cover caching/proxy so the console does not depend on remote hotlinking
+- [ ] Optional pagination for catalogs with thousands of items
+
+## 0.4 — local library index
 
 - [ ] Configurable library roots (internal storage and user-attached USB volumes)
 - [ ] Non-destructive, bounded folder scanner
@@ -29,14 +40,14 @@
 - [ ] Search, sort, platform filters, and file details
 - [ ] Ignore rules and scan cancellation
 
-## 0.4 — archive integrity
+## 0.5 — archive integrity
 
 - [ ] Streaming SHA-256 implementation or pinned, auditable dependency
 - [ ] Per-item verification state and timestamp
 - [ ] Re-check and compare a second local copy
 - [ ] Resumable verification queue with progress and cancellation
 
-## 0.5 — preservation workflows
+## 0.6 — preservation workflows
 
 - [ ] Backup destination selection
 - [ ] Copy with temporary destination name, verify, then promote

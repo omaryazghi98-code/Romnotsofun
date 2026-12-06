@@ -21,7 +21,9 @@
 #define MSG_NOSIGNAL 0
 #endif
 
-static const char *const health_version = "0.2.0";
+static const char *const health_version = "0.3.0";
+
+#define CATALOG_MAX_BYTES (2 * 1024 * 1024)
 
 /* ------------------------------------------------------------------ */
 /* Output helpers                                                       */
@@ -484,6 +486,119 @@ static void handle_remove(int client, int id)
 }
 
 /* ------------------------------------------------------------------ */
+/* Store catalog                                                        */
+/* ------------------------------------------------------------------ */
+
+static int looks_like_json(const char *buffer, size_t length)
+{
+    size_t index = 0;
+
+    if (length >= 3 && (unsigned char)buffer[0] == 0xEF &&
+        (unsigned char)buffer[1] == 0xBB && (unsigned char)buffer[2] == 0xBF) {
+        index = 3;
+    }
+    while (index < length && (buffer[index] == ' ' || buffer[index] == '\t' ||
+                              buffer[index] == '\r' || buffer[index] == '\n')) {
+        index++;
+    }
+    return index < length && (buffer[index] == '{' || buffer[index] == '[');
+}
+
+/* Resolve the catalog file: explicit env, console location, then cwd. */
+static int open_catalog(char *used_path, size_t used_path_size, FILE **file)
+{
+    const char *env = getenv("RNSF_CATALOG_FILE");
+    const char *candidates[3];
+    char console_path[600];
+    int count = 0;
+
+    if (env != NULL && env[0] != '\0') {
+        snprintf(used_path, used_path_size, "%.500s", env);
+        *file = fopen(env, "rb");
+        return *file != NULL ? 0 : -1;
+    }
+
+    snprintf(console_path, sizeof(console_path), "%.500s/../catalog.json",
+             rnsf_downloads_root());
+    candidates[count++] = console_path;
+    candidates[count++] = "./catalog.json";
+
+    for (int i = 0; i < count; i++) {
+        FILE *handle = fopen(candidates[i], "rb");
+        if (handle != NULL) {
+            snprintf(used_path, used_path_size, "%.500s", candidates[i]);
+            *file = handle;
+            return 0;
+        }
+    }
+    used_path[0] = '\0';
+    *file = NULL;
+    return -1;
+}
+
+static void handle_catalog(int client)
+{
+    char path[600];
+    char *buffer = NULL;
+    FILE *file = NULL;
+    long size;
+    size_t read_count;
+
+    if (open_catalog(path, sizeof(path), &file) != 0) {
+        respond_error(client, 404, "Not Found",
+                      "no catalog.json found - set RNSF_CATALOG_FILE or place "
+                      "catalog.json next to the download root");
+        return;
+    }
+
+    if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0 ||
+        fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        respond_text(client, 500, "Internal Server Error",
+                     "cannot read catalog file\n");
+        return;
+    }
+    if (size == 0) {
+        fclose(file);
+        respond_text(client, 400, "Bad Request", "catalog file is empty\n");
+        return;
+    }
+    if (size > CATALOG_MAX_BYTES) {
+        fclose(file);
+        respond_text(client, 413, "Payload Too Large",
+                     "catalog file exceeds2 MB\n");
+        return;
+    }
+
+    buffer = (char *)malloc((size_t)size + 1);
+    if (buffer == NULL) {
+        fclose(file);
+        respond_text(client, 500, "Internal Server Error", "out of memory\n");
+        return;
+    }
+    read_count = fread(buffer, 1, (size_t)size, file);
+    fclose(file);
+    if (read_count != (size_t)size) {
+        free(buffer);
+        respond_text(client, 500, "Internal Server Error",
+                     "cannot read catalog file\n");
+        return;
+    }
+    buffer[read_count] = '\0';
+
+    if (!looks_like_json(buffer, read_count)) {
+        free(buffer);
+        respond_text(client, 400, "Bad Request",
+                     "catalog file is not a JSON object or array\n");
+        return;
+    }
+
+    respond(client, 200, "OK", "application/json; charset=utf-8",
+            buffer, read_count);
+    free(buffer);
+}
+
+/* ------------------------------------------------------------------ */
 /* Request dispatch                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -638,6 +753,16 @@ static void serve_client(int client)
 
     if (strcmp(path, "/favicon.ico") == 0) {
         respond(client, 204, "No Content", "image/x-icon", NULL, 0);
+        return;
+    }
+
+    if (strcmp(path, "/api/catalog") == 0) {
+        if (strcmp(method, "GET") != 0) {
+            respond_text(client, 405, "Method Not Allowed",
+                         "Only GET is supported for the catalog.\n");
+            return;
+        }
+        handle_catalog(client);
         return;
     }
 
