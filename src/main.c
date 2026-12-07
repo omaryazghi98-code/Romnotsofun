@@ -34,17 +34,16 @@ static void initialize_downloads(void)
     }
 }
 
-#ifndef RNSF_PS5
 static void initialize_archive(void)
 {
-    rnsf_startup_log("initializing archive worker");
+    rnsf_startup_log("initializing archive engine; worker will start on first extraction");
     if (rnsf_archive_init() != 0) {
-        rnsf_startup_log("archive worker could not start");
+        rnsf_startup_log("archive engine could not be initialized");
     } else {
-        rnsf_startup_log("archive engine ready: %s", rnsf_archive_version());
+        rnsf_startup_log("archive engine ready: %s; worker deferred until first extraction",
+                         rnsf_archive_version());
     }
 }
-#endif
 
 static void initialize_library(void)
 {
@@ -86,8 +85,8 @@ int main(void)
     if (thread_result == 0) {
         rnsf_startup_log("HTTP request loop launched on dedicated thread");
         initialize_downloads();
+        initialize_archive();
         initialize_library();
-        rnsf_startup_log("archive worker deferred in PS5 recovery build; extraction unavailable");
         thread_result = pthread_join(http_thread, NULL);
         if (thread_result != 0) {
             rnsf_startup_log("could not join HTTP thread: %d", thread_result);
@@ -100,8 +99,8 @@ int main(void)
     rnsf_startup_log("could not create HTTP thread (%d); using synchronous fallback",
                      thread_result);
     initialize_downloads();
+    initialize_archive();
     initialize_library();
-    rnsf_startup_log("archive worker deferred in PS5 recovery build; extraction unavailable");
 #else
     initialize_downloads();
     initialize_archive();
