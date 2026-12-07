@@ -566,7 +566,7 @@ static void handle_archive_extract(int client, const char *body)
     path[0] = '\0';
     if (!rnsf_archive_available()) {
         respond_error(client, 503, "Service Unavailable",
-                      "archive extraction is disabled in this PS5 recovery build");
+                      "archive engine is not initialized yet");
         return;
     }
     if (json_get_string(body, "path", path, sizeof(path), &present) != 0 ||
