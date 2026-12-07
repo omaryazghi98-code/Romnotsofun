@@ -234,7 +234,7 @@ jobs:
               '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
               '- Archive extraction code and host security tests remain in the repository; the PS5 archive worker is intentionally deferred in this recovery release while its startup fault is isolated.',
-              '- Archive job progress, cancellation and bounded entry/expanded-size limits.',
+              '- Archive worker startup and extraction are intentionally disabled on PS5 in this recovery release; the dashboard reports this explicitly.',
               '',
               '### Not included / not verified',
               '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
