@@ -337,11 +337,12 @@ static void handle_health(int client)
     sb_appendf(&sb,
                "{\"name\":\"%s\",\"version\":\"%s\",\"build_commit\":\"%s\","
                "\"status\":\"ok\",\"mode\":\"ps5-local-service\",\"downloads\":%s,\"https\":%s,"
-               "\"library_scanner\":true,\"archive_engine\":%s,\"single_instance_handover\":true}",
+               "\"library_scanner\":true,\"archive_engine\":%s,\"archive_worker\":%s,\"single_instance_handover\":true}",
                RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
                rnsf_downloads_available() ? "true" : "false",
                rnsf_downloads_https_supported() ? "true" : "false",
-               rnsf_archive_available() ? "true" : "false");
+               rnsf_archive_available() ? "true" : "false",
+               rnsf_archive_worker_started() ? "true" : "false");
     if (sb.overflow) {
         respond_text(client, 500, "Internal Server Error", "response too large\n");
         return;
@@ -529,7 +530,8 @@ static void handle_archive_jobs(int client)
     sb_appendf(&sb, "{\"available\":%s,\"version\":",
                rnsf_archive_available() ? "true" : "false");
     sb_json_string(&sb, rnsf_archive_version());
-    sb_appendf(&sb, ",\"jobs\":[");
+    sb_appendf(&sb, ",\"worker_started\":%s,\"jobs\":[",
+               rnsf_archive_worker_started() ? "true" : "false");
     for (size_t i = 0; i < count; i++) {
         if (i) sb_appendf(&sb, ",");
         sb_appendf(&sb, "{\"id\":%d,\"state\":", jobs[i].id);
@@ -573,6 +575,10 @@ static void handle_archive_extract(int client, const char *body)
         return;
     }
     id = rnsf_archive_queue(path, error, sizeof(error));
+    if (id == -2) {
+        respond_error(client, 503, "Service Unavailable", error);
+        return;
+    }
     if (id < 0) {
         respond_error(client, 400, "Bad Request", error);
         return;
