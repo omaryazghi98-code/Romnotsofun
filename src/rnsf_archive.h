@@ -32,6 +32,7 @@ typedef struct {
 int rnsf_archive_init(void);
 const char *rnsf_archive_state_name(rnsf_archive_state state);
 int rnsf_archive_available(void);
+int rnsf_archive_worker_started(void);
 const char *rnsf_archive_version(void);
 int rnsf_archive_active_count(void);
 int rnsf_archive_queue(const char *source, char *error, size_t error_size);
