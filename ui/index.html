@@ -431,8 +431,13 @@
         const active = data.jobs.filter((job) => job.state === 'queued' || job.state === 'running').length;
         stat.textContent = active > 0 ? String(active) : String(data.jobs.length);
         statHint.textContent = active > 0 ? active + ' in progress' : (data.jobs.length > 0 ? data.jobs.length + ' total' : 'Runs on the console');
-        dlCheck.textContent = data.https ? 'Online · HTTPS ready' : 'Online · HTTP only';
-        meta.textContent = 'Saving to ' + data.root + (data.https ? ' · HTTPS enabled' : ' · HTTPS unavailable in this build (run make deps)');
+        const downloadReady = data.available !== false;
+        dlCheck.textContent = downloadReady
+          ? (data.https ? 'Online · HTTPS ready' : 'Online · HTTP only')
+          : 'Dashboard online · downloads unavailable';
+        meta.textContent = downloadReady
+          ? ('Saving to ' + data.root + (data.https ? ' · HTTPS enabled' : ' · HTTPS unavailable in this build (run make deps)'))
+          : 'Download storage could not be initialized. The dashboard is still available.';
         list.replaceChildren();
         if (data.jobs.length === 0) {
           const empty = document.createElement('div');
