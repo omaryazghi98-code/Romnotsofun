@@ -1,7 +1,10 @@
 import json
 import unittest
 from tools.romsfun_scraper import (
+    build_document,
+    encode_document,
     extract_record,
+    fit_records,
     parse_rom_item,
     parse_sitemap,
     same_site_https,
@@ -83,6 +86,15 @@ class RomsFunScraperTests(unittest.TestCase):
         self.assertIsNone(parse_rom_item({
             "link": "https://romsfun.com/roms/ps2/x.html", "title": {"rendered": ""}
         }))
+
+    def test_fit_records_measures_pretty_printed_output(self):
+        records = [{"title": "X" * 200, "id": index} for index in range(40)]
+        kept, dropped = fit_records(records, 5000)
+        self.assertGreater(len(kept), 0)
+        self.assertLess(len(kept), len(records))
+        self.assertEqual(dropped, len(records) - len(kept))
+        self.assertLessEqual(len(encode_document(build_document(kept))), 5000)
+        self.assertEqual([record["id"] for record in kept], list(range(len(kept))))
 
 
 if __name__ == "__main__":

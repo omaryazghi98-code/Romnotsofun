@@ -415,18 +415,33 @@ def scrape(args, console_ids: list[int], type_ids: list[int], consoles: dict,
     return records
 
 
-def limit_records(records: list[dict], max_bytes: int) -> tuple[list[dict], int]:
-    if not max_bytes:
+def build_document(items: list[dict]) -> dict:
+    return {
+        "name": "RomNotSoFun Metadata Catalogue",
+        "version": 1,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "source": "romsfun.com",
+        "source_policy": "Metadata references only. No file/download URLs are collected.",
+        "items": sorted(items, key=lambda item: str(item.get("title", "")).casefold()),
+    }
+
+
+def encode_document(document: dict) -> bytes:
+    return (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def fit_records(records: list[dict], max_bytes: int) -> tuple[list[dict], int]:
+    """Keep the newest prefix whose pretty-printed catalogue fits max_bytes."""
+    if not max_bytes or len(encode_document(build_document(records))) <= max_bytes:
         return records, 0
-    kept: list[dict] = []
-    used = 512
-    for record in records:
-        size = len(json.dumps(record, ensure_ascii=False).encode("utf-8")) + 8
-        if used + size > max_bytes:
-            break
-        kept.append(record)
-        used += size
-    return kept, len(records) - len(kept)
+    low, high = 0, len(records)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(encode_document(build_document(records[:middle]))) <= max_bytes:
+            low = middle
+        else:
+            high = middle - 1
+    return records[:low], len(records) - low
 
 
 def load_existing(path: Path) -> list[dict]:
@@ -458,15 +473,8 @@ def merge_records(existing: list[dict], scraped: list[dict]) -> list[dict]:
 
 
 def write_catalogue(path: Path, items: list[dict]) -> tuple[int, int]:
-    document = {
-        "name": "RomNotSoFun Metadata Catalogue",
-        "version": 1,
-        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        "source": "romsfun.com",
-        "source_policy": "Metadata references only. No file/download URLs are collected.",
-        "items": sorted(items, key=lambda item: str(item.get("title", "")).casefold()),
-    }
-    encoded = (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    document = build_document(items)
+    encoded = encode_document(document)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_bytes(encoded)
@@ -556,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
             "no permitted ROM records were returned; try --list-consoles or relax the filters"
         )
 
-    records, dropped = limit_records(records, args.max_bytes)
+    records, dropped = fit_records(records, args.max_bytes)
     existing = [] if args.replace else load_existing(args.output)
     merged = merge_records(existing, records)
     size, total = write_catalogue(args.output, merged)
