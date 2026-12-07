@@ -668,6 +668,10 @@ int rnsf_archive_queue(const char *source, char *error, size_t error_size)
         snprintf(error, error_size, "archive engine is not initialized");
         return -1;
     }
+    if (!rnsf_downloads_available()) {
+        snprintf(error, error_size, "download storage is unavailable");
+        return -1;
+    }
     {
         int fd = open_download_file_secure(source, &info);
         if (fd < 0) {
