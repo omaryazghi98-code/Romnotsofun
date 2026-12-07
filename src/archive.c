@@ -236,7 +236,7 @@ static int normalize_member_path(const char *path, char *out, size_t capacity)
         written += length;
     }
 
-    out[written] = '\\0';
+    out[written] = '\0';
     return written == 0 ? 1 : 0;
 }
 
