@@ -104,7 +104,7 @@ def main() -> int:
 
             job = wait_job(base, queue(base, tar_path))
             assert job["state"] == "done", job
-            assert (root / "bundle.tar_extracted" / "folder" / "game.txt").read_text() == "tar extraction works"
+            assert (root / "bundle_extracted" / "folder" / "game.txt").read_text() == "tar extraction works"
 
             job = wait_job(base, queue(base, traversal_path))
             assert job["state"] == "error" and "unsafe" in (job["error"] or ""), job

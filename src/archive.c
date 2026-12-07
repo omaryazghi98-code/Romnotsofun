@@ -4,6 +4,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 #include <dirent.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -138,6 +139,34 @@ static int open_download_file_secure(const char *path, struct stat *file_info)
     }
     close(directory_fd);
     return -1;
+}
+
+static int suffix_equal_ci(const char *value, const char *suffix)
+{
+    size_t value_length = strlen(value);
+    size_t suffix_length = strlen(suffix);
+    if (suffix_length > value_length) return 0;
+    value += value_length - suffix_length;
+    for (size_t i = 0; i < suffix_length; i++) {
+        if (tolower((unsigned char)value[i]) !=
+            tolower((unsigned char)suffix[i])) return 0;
+    }
+    return 1;
+}
+
+static void strip_archive_extension(char *name)
+{
+    static const char *extensions[] = {
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst",
+        ".tgz", ".txz", ".tbz2", ".tzst",
+        ".zip", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2", ".zst"
+    };
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); i++) {
+        if (suffix_equal_ci(name, extensions[i])) {
+            name[strlen(name) - strlen(extensions[i])] = '\0';
+            return;
+        }
+    }
 }
 
 static int path_join(char *out, size_t capacity, const char *parent,
@@ -342,10 +371,7 @@ static int extract_archive(const rnsf_archive_job *job, char *error,
         goto done;
     }
     memcpy(source_name, base, strlen(base) + 1);
-    {
-        char *dot = strrchr(source_name, '.');
-        if (dot && dot != source_name) *dot = '\0';
-    }
+    strip_archive_extension(source_name);
     if (!source_name[0]) snprintf(source_name, sizeof(source_name), "archive");
 
     {

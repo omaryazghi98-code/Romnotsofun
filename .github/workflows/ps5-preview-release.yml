@@ -231,7 +231,7 @@ jobs:
               '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
               '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard.',
               '- Archive extraction rejects traversal paths, links and special files; uses exclusive file creation and staging directories; preserves original archives.',
-              '- Archive job progress, cancellation and bounded entry/expanded-size limits.'
+              '- Archive job progress, cancellation and bounded entry/expanded-size limits.',
               '',
               '### Not included / not verified',
               '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
