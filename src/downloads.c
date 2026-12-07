@@ -56,7 +56,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static rnsf_dl_job g_jobs[RNSF_DOWNLOADS_MAX];
 static pthread_t g_worker;
 static int g_next_id = 1;
-static atomic_int atomic_store_explicit(&g_ready, 0, memory_order_release);
+static atomic_int g_ready = ATOMIC_VAR_INIT(0);
 static char g_root[512] = "downloads";
 
 const char *rnsf_dl_state_name(rnsf_dl_state state)
@@ -73,7 +73,7 @@ const char *rnsf_dl_state_name(rnsf_dl_state state)
 
 const char *rnsf_downloads_root(void)
 {
-    return g_root;
+    return rnsf_downloads_available() ? g_root : "downloads";
 }
 
 bool rnsf_downloads_https_supported(void)
@@ -1393,11 +1393,11 @@ int rnsf_downloads_init(void)
         return -1;
     }
 
-    atomic_store_explicit(&g_ready, 1, memory_order_release);
     if (pthread_create(&g_worker, NULL, worker_main, NULL) != 0) {
         atomic_store_explicit(&g_ready, 0, memory_order_release);
         return -1;
     }
+    atomic_store_explicit(&g_ready, 1, memory_order_release);
     return 0;
 }
 
