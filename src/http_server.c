@@ -336,9 +336,10 @@ static void handle_health(int client)
     sb_init(&sb, buffer, sizeof(buffer));
     sb_appendf(&sb,
                "{\"name\":\"%s\",\"version\":\"%s\",\"build_commit\":\"%s\","
-               "\"status\":\"ok\",\"mode\":\"ps5-local-service\",\"https\":%s,"
+               "\"status\":\"ok\",\"mode\":\"ps5-local-service\",\"downloads\":%s,\"https\":%s,"
                "\"library_scanner\":true,\"archive_engine\":%s,\"single_instance_handover\":true}",
                RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
+               rnsf_downloads_available() ? "true" : "false",
                rnsf_downloads_https_supported() ? "true" : "false",
                rnsf_archive_available() ? "true" : "false");
     if (sb.overflow) {
@@ -366,7 +367,8 @@ static void handle_list(int client)
 
     sb_appendf(&sb, "{\"root\":");
     sb_json_string(&sb, rnsf_downloads_root());
-    sb_appendf(&sb, ",\"https\":%s,\"jobs\":[",
+    sb_appendf(&sb, ",\"available\":%s,\"https\":%s,\"jobs\":[",
+               rnsf_downloads_available() ? "true" : "false",
                rnsf_downloads_https_supported() ? "true" : "false");
     while (index < count) {
         if (index > 0) {
