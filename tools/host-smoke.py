@@ -243,6 +243,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert health["name"] == "RomNotSoFun"
     assert health["status"] == "ok"
     assert health["version"] and isinstance(health["version"], str), health
+    assert health["downloads"] is True, health
     assert health["https"] is tls_capable
     assert health["archive_engine"] is True, health
     assert health["build_commit"]
@@ -295,6 +296,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
 
     # List starts empty and reports the configured root.
     _, listing = request_json(base + "/api/downloads")
+    assert listing["available"] is True, listing
     assert listing["root"] == str(app.download_dir), listing["root"]
     assert listing["https"] is tls_capable
     assert listing["jobs"] == []
