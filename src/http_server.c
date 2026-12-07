@@ -1025,6 +1025,15 @@ static void serve_client(int client)
                 handle_cancel(client, id);
                 return;
             }
+            if (strcmp(suffix, "/extract") == 0) {
+                if (strcmp(method, "POST") != 0) {
+                    respond_text(client, 405, "Method Not Allowed",
+                                 "Use POST to trigger archive extraction.\n");
+                    return;
+                }
+                handle_extract(client, id);
+                return;
+            }
             if (suffix[0] == '\0') {
                 if (strcmp(method, "DELETE") != 0) {
                     respond_text(client, 405, "Method Not Allowed",
@@ -1035,32 +1044,6 @@ static void serve_client(int client)
                 return;
             }
         }
-            if (strcmp(suffix, "/extract") == 0) {
-                if (strcmp(method, "POST") != 0) {
-                    respond_text(client, 405, "Method Not Allowed",
-                                 "Use POST to trigger archive extraction.\n");
-                    return;
-                }
-                handle_extract(client, id);
-                return;
-            }
-        }
-            if (strcmp(suffix, "/extract") == 0) {
-                if (strcmp(method, "POST") != 0) {
-                    respond_text(client, 405, "Method Not Allowed",
-                                 "Use POST to trigger archive extraction.\n");
-                    return;
-                }
-                handle_extract(client, id);
-                return;
-            }
-        }
-    }
-    respond_text(client, 404, "Not Found", "Not found\n");
-}
-    }
-    respond_text(client, 404, "Not Found", "Not found\n");
-}
     }
 
     respond_text(client, 404, "Not Found", "Not found\n");

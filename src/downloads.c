@@ -1265,6 +1265,8 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     return RNSF_JOB_OK;
 }
 
+static void rnsf_dl_check_archive(rnsf_dl_job *job);
+
 static void run_job(int index)
 {
     rnsf_dl_job *job = &g_jobs[index];
@@ -1474,8 +1476,6 @@ int rnsf_downloads_start(const char *url, const char *filename,
     }
 }
 
-static void rnsf_dl_check_archive(rnsf_dl_job *job);
-
 int rnsf_downloads_extract(int id)
 {
     pthread_mutex_lock(&g_lock);
@@ -1629,14 +1629,14 @@ static int unzip_file(const char *zip_path, const char *target_dir)
 
         /* Read filename */
         if (off + 30 + fn_len + extra_len > zsize) break;
-        char fname[RNSF_MAX_PATH];
+        char fname[1024];
         memcpy(fname, data + off + 30, fn_len);
         fname[fn_len] = '\0';
         /* strip leading directory components for safety */
         char *base = fname;
         while (*base == '/') base++;
         /* target path */
-        char target[RNSF_MAX_PATH];
+        char target[1024];
         snprintf(target, sizeof(target), "%s/%s", target_dir, base);
 
         /* Determine if entry is a directory (filename ends with '/' or sizes are 0) */
@@ -1683,7 +1683,7 @@ static int unzip_file(const char *zip_path, const char *target_dir)
    Called after download completes. */
 static void rnsf_dl_check_archive(rnsf_dl_job *job)
 {
-    if (job->state != RNSF_DL_DONE || !job->filename || job->filename[0] == '\0')
+    if (job->state != RNSF_DL_DONE || job->filename[0] == '\0')
         return;
 
     /* Only handle .zip extension (case-insensitive) */
@@ -1701,7 +1701,7 @@ static void rnsf_dl_check_archive(rnsf_dl_job *job)
     }
 
     /* Build target directory: remove .zip, append _extracted */
-    char target[RNSF_MAX_PATH];
+    char target[1024];
     snprintf(target, sizeof(target), "%.*s_extracted",
              (int)(ext - job->filename), job->filename);
 
