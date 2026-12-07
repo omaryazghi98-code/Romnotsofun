@@ -2,6 +2,7 @@
 #include "downloads.h"
 #include "library.h"
 #include "build_info.h"
+#include "singleton.h"
 #include "startup_log.h"
 #include "web_ui.h"
 
@@ -1022,7 +1023,7 @@ static void serve_client(int client)
     respond_text(client, 404, "Not Found", "Not found\n");
 }
 
-int http_server_run(unsigned short port)
+int http_server_open(unsigned short port)
 {
     int server = socket(AF_INET, SOCK_STREAM, 0);
     if (server < 0) {
@@ -1030,7 +1031,7 @@ int http_server_run(unsigned short port)
         rnsf_startup_log("could not create the HTTP socket: %s", strerror(socket_error));
         errno = socket_error;
         perror("socket");
-        return 1;
+        return -1;
     }
 
 #ifdef SO_NOSIGPIPE
@@ -1045,20 +1046,9 @@ int http_server_run(unsigned short port)
         (void)setsockopt(server, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
     }
 
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof(address));
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
-    address.sin_port = htons(port);
-
-    if (bind(server, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        int bind_error = errno;
-        rnsf_startup_log("could not bind 0.0.0.0:%u: %s",
-                         (unsigned int)port, strerror(bind_error));
-        errno = bind_error;
-        perror("bind");
+    if (rnsf_singleton_bind(server, port) != 0) {
         close(server);
-        return 1;
+        return -1;
     }
 
     if (listen(server, 8) < 0) {
@@ -1068,9 +1058,14 @@ int http_server_run(unsigned short port)
         errno = listen_error;
         perror("listen");
         close(server);
-        return 1;
+        return -1;
     }
 
+    return server;
+}
+
+int http_server_serve(int server, unsigned short port)
+{
     printf("RomNotSoFun v%s (%s) listening on port %u\n", RNSF_VERSION,
            RNSF_BUILD_COMMIT, (unsigned int)port);
     printf("HTTPS downloads: %s\n",

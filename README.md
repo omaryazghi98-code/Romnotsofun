@@ -25,7 +25,7 @@ browser) and fetched files are written straight to console storage.
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
 - Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, and indexes known container/archive extensions by filename.
-- Port-based single-instance enforcement plus loopback-only payload handover. A newer ELF asks the running copy to exit cleanly; the handover is refused while downloads are active. A 0.3.x build predates the endpoint, so the first 0.4.x update needs a full restart or a manual unload. Startup diagnostics go to `/data/RomNotSoFun/startup.log`.
+- Port-based single-instance enforcement plus loopback-only payload handover. The payload binds port 7070 before any storage or scanner work, so a running process always has a reachable dashboard. If the port is busy it identifies the occupant with a timeout-bounded loopback probe; a newer ELF asks the running copy to exit cleanly, and the handover is refused while downloads are active. A 0.3.x build predates the endpoint, so the first 0.4.x update needs a full restart or a manual unload; the waiting payload takes the port as soon as the old one is gone. Startup diagnostics go to `/data/RomNotSoFun/startup.log`.
 - Build version and commit exposed through `/api/health` and displayed in the dashboard header.
 - A JSON API: health, storage volumes, library scan/list/cancel, download list/start/cancel/remove, and local payload replacement.
 - A host build and a smoke test that exercises plain HTTP **and** HTTPS
@@ -259,9 +259,11 @@ Makefile.ps5        PS5 Payload SDK build
 
 The first 0.4.x payload cannot take over from a 0.3.x build: 0.3.x has no
 `POST /api/replace` endpoint. Fully restart the PS5 (not Rest Mode) or unload
-the old payload before sending the new ELF. The new payload waits up to 20
-seconds for a legacy instance to disappear, then exits with an actionable
-message instead of failing silently.
+the old payload before sending the new ELF. The new payload binds port 7070
+first; if a legacy instance owns the port it waits up to 20 seconds for that
+instance to disappear, then exits with an actionable message. You do not need
+to resend the new ELF after unloading the old one: the waiting payload takes
+the port as soon as it is free.
 
 Check the running version at `http://<console-ip>:7070/api/health`. Every
 startup stage is appended to `/data/RomNotSoFun/startup.log` (with `/tmp` as a

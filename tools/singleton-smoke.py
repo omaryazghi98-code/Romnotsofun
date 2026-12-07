@@ -118,6 +118,10 @@ class FakeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         if self.path == "/api/health":
+            if self.server.state.mode == "silent":
+                time.sleep(3)
+                self.close_connection = True
+                return
             if self.server.state.mode == "other":
                 self._send(200, '{"name":"SomeOtherService","status":"ok"}')
             else:
@@ -166,7 +170,7 @@ def check_normal(binary: Path) -> None:
             assert health["name"] == "RomNotSoFun", health
             assert str(health["version"]).startswith("0.4.0"), health
             text = read_log(log)
-            assert "no existing RomNotSoFun instance" in text, text
+            assert "bound port 7070" in text, text
             assert "listening on port 7070" in text, text
         finally:
             stop_app(process)
@@ -181,7 +185,7 @@ def check_unknown_service(binary: Path) -> None:
             code = process.wait(timeout=15)
             assert code == 2, code
             text = read_log(log)
-            assert "is not a RomNotSoFun instance" in text, text
+            assert "owned by another service" in text, text
         finally:
             stop_app(process)
 
@@ -196,7 +200,8 @@ def check_handover(binary: Path) -> None:
                 health = wait_health(lambda data: bool(data.get("build_commit")), timeout=15)
                 assert health["name"] == "RomNotSoFun", health
                 text = read_log(log)
-                assert "released port 7070" in text, text
+                assert "accepted handover" in text, text
+                assert "bound port 7070" in text, text
             finally:
                 stop_app(process)
 
@@ -211,7 +216,23 @@ def check_legacy_refusal(binary: Path) -> None:
             assert code == 2, code
             text = read_log(log)
             assert "predates safe handover" in text, text
-            assert "still running" in text, text
+            assert "did not become available" in text, text
+        finally:
+            stop_app(process)
+
+
+def check_silent_listener(binary: Path) -> None:
+    """A listener that accepts but never answers must not hang startup."""
+    with FakeServer("silent"), tempfile.TemporaryDirectory(prefix="rnsf-singleton-") as raw:
+        work = Path(raw)
+        log = work / "startup.log"
+        process = start_app(binary, work, log)
+        try:
+            code = process.wait(timeout=40)
+            assert code == 2, code
+            text = read_log(log)
+            assert "did not answer a health check" in text, text
+            assert "did not become available" in text, text
         finally:
             stop_app(process)
 
@@ -227,6 +248,7 @@ def main() -> int:
         ("unknown service on 7070", check_unknown_service),
         ("compatible handover", check_handover),
         ("pre-handover refusal", check_legacy_refusal),
+        ("silent listener does not hang startup", check_silent_listener),
     ]
 
     for name, check in scenarios:

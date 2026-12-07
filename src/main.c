@@ -2,21 +2,29 @@
 #include "downloads.h"
 #include "http_server.h"
 #include "library.h"
-#include "singleton.h"
 #include "startup_log.h"
+
+#include <unistd.h>
 
 int main(void)
 {
     rnsf_startup_log_init();
-    rnsf_startup_log("%s v%s (%s) starting",
-                     RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT);
+    rnsf_startup_log("%s v%s (%s) starting, pid %ld",
+                     RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
+                     (long)getpid());
     rnsf_startup_log("startup log: %s", rnsf_startup_log_path());
 
-    if (rnsf_singleton_prepare(7070) != 0) {
-        rnsf_startup_log("startup aborted by the single-instance check");
+    /*
+     * Bind before touching storage or starting the scan thread. Once this
+     * returns, the process owns the port, so an active payload always has a
+     * reachable dashboard. If the port is busy, the handover logic decides
+     * whether to wait, take over, or exit.
+     */
+    int server = http_server_open(7070);
+    if (server < 0) {
+        rnsf_startup_log("startup aborted: port 7070 is unavailable");
         return 2;
     }
-    rnsf_startup_log("single-instance check passed");
 
     if (rnsf_downloads_init() != 0) {
         rnsf_startup_log("warning: download storage unavailable; the dashboard will still run");
@@ -31,8 +39,8 @@ int main(void)
         rnsf_startup_log("initial library scan started");
     }
 
-    rnsf_startup_log("starting the HTTP server on port 7070");
-    int result = http_server_run(7070);
+    rnsf_startup_log("entering the HTTP request loop");
+    int result = http_server_serve(server, 7070);
     rnsf_startup_log("HTTP server exited with status %d", result);
     return result;
 }

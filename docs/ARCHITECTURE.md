@@ -59,18 +59,23 @@ console storage directly, so the console needs no PC or side server.
 
 ## Single-instance and payload handover
 
-Port 7070 is the singleton: the first process that binds it serves, and any
-later process exits after logging why. At startup the payload probes the health
-endpoint on loopback. If a compatible instance is already running, it requests
+Port 7070 is the singleton: the first process that binds it serves. Binding
+happens before download-storage setup and before the library scan starts, so a
+payload that is alive is always listening (or is visibly waiting for the port).
+Only when `bind()` returns `EADDRINUSE` does the payload probe loopback to
+identify the occupant; that probe uses a non-blocking `connect()` with `poll()`
+and a 750 ms ceiling, so an unresponsive listener cannot stall startup.
+
+If the occupant is a compatible RomNotSoFun instance, the payload requests
 `POST /api/replace`. The server accepts that route only from `127.0.0.1` and
 refuses while a download is queued or active; after a 202 response it closes
-the listener and exits. The new payload waits for the listener to disappear
-before binding port 7070. If the running instance is a legacy build without
-the handover endpoint (HTTP 404), the new payload keeps the process alive for
-up to 20 seconds so the old one can be unloaded, then exits with an actionable
-message. An unknown process on 7070 is never terminated. Startup decisions are
-appended to `/data/RomNotSoFun/startup.log` (fallback `/tmp`) so a launch that
-never reaches the listener is diagnosable.
+the listener and exits. The new payload retries `bind()` every 250 ms until the
+port is free. If the occupant is a legacy build without the handover endpoint
+(HTTP 404), the new payload keeps retrying for up to 20 seconds so the old one
+can be unloaded, then exits with an actionable message. An unknown process on
+7070 is never terminated. Startup decisions are appended to
+`/data/RomNotSoFun/startup.log` (fallback `/tmp`) so a launch that never
+reaches the listener is diagnosable.
 
 ## Read-only storage and library scanner
 

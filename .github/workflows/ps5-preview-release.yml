@@ -184,7 +184,7 @@ jobs:
               '- Metadata catalogue sample and import documentation.',
               '- Read-only Library and Storage tabs for accessible internal data, USB, and extended-storage mount points.',
               '- Version and source commit shown in the dashboard header and /api/health.',
-              '- Port-based single-instance enforcement and loopback-only graceful handover; blocked while downloads are queued or running. A legacy instance is given up to 20 seconds to disappear, then the new payload exits with an actionable message instead of failing silently.',
+              '- Port-based single-instance enforcement that binds before storage setup, loopback-only graceful handover with a timeout-bounded probe, and a 20-second wait for a legacy instance (the waiting payload takes the port automatically when the old one is unloaded). Blocked while downloads are queued or running.',
               '- Persistent startup diagnostics at /data/RomNotSoFun/startup.log (with a /tmp fallback).',
               '- Permission/robots-gated sitemap metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue.',
