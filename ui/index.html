@@ -461,7 +461,7 @@
         if (!response.ok) throw new Error('HTTP ' + response.status);
         archiveJobData = await response.json();
         meta.textContent = archiveJobData.available
-          ? 'Ready · ' + archiveJobData.version
+          ? 'Ready · ' + archiveJobData.version + (archiveJobData.worker_started ? ' · worker running' : ' · worker starts on first extraction')
           : 'Archive engine unavailable in this payload';
         renderArchiveJobs();
       } catch (error) {
