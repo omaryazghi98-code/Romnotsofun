@@ -247,6 +247,10 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert health["archive_engine"] is True, health
     assert health["build_commit"]
 
+    # Library scanning is on-demand so HTTP becomes available before storage traversal.
+    status, _ = request_json(base + "/api/library/scan", method="POST")
+    assert status == 202, status
+
     # Read-only scanner sees the test volume, folder metadata and image formats.
     deadline = time.time() + 8
     library = None
