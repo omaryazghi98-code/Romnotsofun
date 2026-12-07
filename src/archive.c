@@ -196,16 +196,25 @@ static int path_join(char *out, size_t capacity, const char *parent,
     return written > 0 && (size_t)written < capacity ? 0 : -1;
 }
 
-static int member_path_valid(const char *path)
+/*
+ * Normalize harmless "." components commonly emitted by TAR tools (for
+ * example "./folder/file") while rejecting absolute paths, "..", drive
+ * separators and control characters. Return 1 for a root-only directory
+ * entry such as "./"; callers may safely skip that entry.
+ */
+static int normalize_member_path(const char *path, char *out, size_t capacity)
 {
     const char *cursor;
-    if (!path || !path[0] || path[0] == '/' || path[0] == '\\') return 0;
-    if (strchr(path, '\\') || strchr(path, ':')) return 0;
+    size_t written = 0;
+
+    if (!path || !path[0] || !out || capacity == 0 ||
+        path[0] == '/' || path[0] == '\\' ||
+        strchr(path, '\\') || strchr(path, ':')) return -1;
     for (cursor = path; *cursor; cursor++) {
-        unsigned char c = (unsigned char)*cursor;
-        if (c < 0x20 || c == 0x7f) return 0;
+        unsigned char value = (unsigned char)*cursor;
+        if (value < 0x20 || value == 0x7f) return -1;
     }
-    if (path_has_parent_component(path)) return 0;
+
     cursor = path;
     while (*cursor) {
         const char *start;
@@ -214,9 +223,21 @@ static int member_path_valid(const char *path)
         start = cursor;
         while (*cursor && *cursor != '/') cursor++;
         length = (size_t)(cursor - start);
-        if (length == 1 && start[0] == '.') return 0;
+        if (length == 0) break;
+        if (length == 2 && start[0] == '.' && start[1] == '.') return -1;
+        if (length == 1 && start[0] == '.') continue;
+
+        if (written != 0) {
+            if (written + 1 >= capacity) return -1;
+            out[written++] = '/';
+        }
+        if (length >= capacity - written) return -1;
+        memcpy(out + written, start, length);
+        written += length;
     }
-    return 1;
+
+    out[written] = '\\0';
+    return written == 0 ? 1 : 0;
 }
 
 static int make_directory(const char *path)
@@ -431,7 +452,9 @@ static int extract_archive(const rnsf_archive_job *job, char *error,
     for (;;) {
         int header_result;
         const char *member;
+        char normalized_member[RNSF_ARCHIVE_PATH_MAX];
         mode_t type;
+        int normalized_status;
         char output_path[RNSF_ARCHIVE_PATH_MAX];
 
         if (job_canceled(job->id)) {
@@ -453,19 +476,23 @@ static int extract_archive(const rnsf_archive_job *job, char *error,
 
         member = archive_entry_pathname_utf8(entry);
         if (!member) member = archive_entry_pathname(entry);
-        if (!member_path_valid(member)) {
-            snprintf(error, error_size, "unsafe archive path rejected");
-            goto done;
-        }
+        type = archive_entry_filetype(entry);
         if (archive_entry_symlink(entry) || archive_entry_hardlink(entry)) {
             snprintf(error, error_size, "archive links are not allowed");
             goto done;
         }
-        type = archive_entry_filetype(entry);
         if (type != AE_IFDIR && type != AE_IFREG && type != 0) {
             snprintf(error, error_size, "archive contains a special file");
             goto done;
         }
+        normalized_status = normalize_member_path(
+            member, normalized_member, sizeof(normalized_member));
+        if (normalized_status < 0 || (normalized_status > 0 && type != AE_IFDIR)) {
+            snprintf(error, error_size, "unsafe archive path rejected");
+            goto done;
+        }
+        if (normalized_status > 0) continue; /* harmless root directory entry */
+        member = normalized_member;
 
         if (path_join(output_path, sizeof(output_path), staging, member) != 0) {
             snprintf(error, error_size, "archive entry path is too long");
