@@ -55,6 +55,7 @@ def main() -> int:
     zip_path = root / "good.zip"
     tar_path = root / "bundle.tar.gz"
     traversal_path = root / "traversal.zip"
+    nested_traversal_path = root / "nested-traversal.zip"
     symlink_path = root / "symlink.zip"
 
     try:
@@ -71,13 +72,15 @@ def main() -> int:
             archive.addfile(item, io.BytesIO(payload))
         with zipfile.ZipFile(traversal_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("../" + outside.name, "must never escape")
+        with zipfile.ZipFile(nested_traversal_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("safe/../" + outside.name, "nested traversal must be rejected")
         with zipfile.ZipFile(symlink_path, "w") as archive:
             item = zipfile.ZipInfo("link")
             item.create_system = 3
             item.external_attr = (stat.S_IFLNK | 0o777) << 16
             archive.writestr(item, "target")
 
-        original_hashes = {p: p.read_bytes() for p in (zip_path, tar_path, traversal_path, symlink_path)}
+        original_hashes = {p: p.read_bytes() for p in (zip_path, tar_path, traversal_path, nested_traversal_path, symlink_path)}
         env = dict(os.environ)
         env["RNSF_DOWNLOAD_DIR"] = str(root)
         env["RNSF_STARTUP_LOG"] = str(root / "startup.log")
@@ -116,6 +119,10 @@ def main() -> int:
             job = wait_job(base, queue(base, traversal_path))
             assert job["state"] == "error" and "unsafe" in (job["error"] or ""), job
             assert not outside.exists(), "ZIP path traversal escaped Downloads"
+
+            job = wait_job(base, queue(base, nested_traversal_path))
+            assert job["state"] == "error" and "unsafe" in (job["error"] or ""), job
+            assert not outside.exists(), "nested ZIP path traversal escaped Downloads"
 
             job = wait_job(base, queue(base, symlink_path))
             assert job["state"] == "error" and "link" in (job["error"] or ""), job
