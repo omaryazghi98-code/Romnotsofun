@@ -67,9 +67,6 @@ int rnsf_downloads_cancel(int id);
 /* Remove a finished job.0 ok, -1 not found, -2 still queued or running. */
 int rnsf_downloads_remove(int id);
 
-/* Legacy extraction endpoint: -1 not found, -3 safe archive engine unavailable. */
-int rnsf_downloads_extract(int id);
-
 /* Copy the current jobs into `out`. Returns the number copied. */
 size_t rnsf_downloads_snapshot(rnsf_dl_job *out, size_t capacity);
 
