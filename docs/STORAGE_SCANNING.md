@@ -1,34 +1,24 @@
-# Storage and library scanning
+# Storage scanning and local Downloads inventory
 
-## Scope
+The storage scanner is read-only. It inspects only paths visible to the payload and never mounts images, installs packages, deletes files or changes existing content.
 
-The PS5 payload performs a read-only scan of paths exposed to its process:
+## Downloads priority
 
-- Internal data volume: `/data`
-- Extended storage: `/mnt/ext0`, `/mnt/ext1`
-- USB volumes: `/mnt/usb0` through `/mnt/usb7`
+The configured downloads directory is scanned before the other storage roots. This gives application-managed files first claim on the bounded result list rather than allowing a large unrelated data tree to fill the inventory first.
 
-The scanner checks mounted volumes, available/free capacity via `statvfs`,
-and looks to a bounded depth for folders containing both
-`sce_sys/param.json` and `eboot.bin`. It also lists recognizable file
-containers by extension (`.exfat`, `.ffpkg`, `.ffpfs`, `.ffpfsc`,
-`.pkg`, and common archive formats). Title name and title ID are read from
-folder metadata where available.
+Every regular file below the configured Downloads directory is indexed, even if its extension is unknown. Recognized formats receive a format label (ZIP, RAR, 7-Zip, TAR, gzip, XZ, PKG, ISO, CHD and PS5 container formats); other files are labelled `file`. Traversal there is allowed to reach depth 8. Other storage roots retain the conservative depth-4 policy.
 
-## Safety and limits
+The inventory is capped at 2,048 entries and 20,000 visited directories. Hidden/system directories are skipped, symbolic links are not followed, and nested filesystems are not traversed. When the cap is reached, later files are not included; this is an index limit, not a claim that the directory contains no more files.
 
-- Read-only: no delete, move, rename, mount, install or package operation.
-- Does not follow symbolic links or traverse into nested filesystems.
-- Skips common system/hidden folders.
-- Maximum depth: 4 folders.
-- Maximum directory visits per scan: 20,000.
-- Maximum indexed items: 512.
-- A scan can be cancelled from the dashboard.
-- Container files are listed by filename only; their internal filesystem is
-  not mounted or parsed in this milestone.
-- PS5 protected system partitions / installed-title databases are not exposed
-  by this generic folder scanner. It reports accessible files, not a guaranteed
-  inventory of every installed game.
+## API
 
-For host testing, set `RNSF_SCAN_ROOTS` to a semicolon-separated list of
-temporary scan roots. This override is not needed on the PS5.
+- `GET /api/library` returns the latest inventory and scan status.
+- `POST /api/library/scan` starts a new scan.
+- `POST /api/library/cancel` requests cancellation.
+- `GET /api/storage` returns accessible volume information.
+
+The Downloads view filters the inventory to the exact configured Downloads root and provides filename/path/format search. The “Scan downloads” action runs the shared storage scan, so results are consistent with the Library view.
+
+## Console path caveat
+
+The default candidate roots are `/data`, `/mnt/ext0`, `/mnt/ext1`, and `/mnt/usb0` through `/mnt/usb7`. Actual mount visibility depends on the payload environment and firmware. The scanner does not have privileged access to protected title databases and cannot guarantee that every installed game is visible.

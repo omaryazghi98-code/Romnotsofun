@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define RNSF_LIBRARY_MAX_ITEMS 512
+#define RNSF_LIBRARY_MAX_ITEMS 2048
 #define RNSF_STORAGE_MAX_VOLUMES 16
 #define RNSF_LIBRARY_PATH_MAX 512
 

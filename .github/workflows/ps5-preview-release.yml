@@ -45,10 +45,10 @@ jobs:
           if [[ -n "${REQUESTED_TAG}" ]]; then
             tag="${REQUESTED_TAG}"
           else
-            tag="v0.4.0-rc.${GITHUB_RUN_NUMBER}"
+            tag="v0.5.0-rc.${GITHUB_RUN_NUMBER}"
           fi
-          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-            echo "Release tag must look like vX.Y.Z-rc.N" >&2
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "Release tag must look like vX.Y.Z or vX.Y.Z-rc.N" >&2
             exit 1
           fi
           version="${tag#v}"
@@ -60,6 +60,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential curl git make python3 unzip zip
+
+      - name: Validate dashboard markup and JavaScript
+        run: python3 tools/ui-smoke.py ui/index.html
 
       - name: Build host version and run HTTP/HTTPS integration tests
         env:
@@ -125,6 +128,7 @@ jobs:
           Host HTTP/HTTPS integration tests: passed
           Catalogue importer tests: passed
           Read-only library scanner host tests: passed
+          Dashboard markup and JavaScript syntax tests: passed
           Single-instance update handover host test: passed
           Startup diagnostics: /data/RomNotSoFun/startup.log
           PS5 cross-compilation: passed

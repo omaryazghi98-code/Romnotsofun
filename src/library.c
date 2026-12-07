@@ -1,4 +1,5 @@
 #include "library.h"
+#include "downloads.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #define RNSF_SCAN_MAX_DEPTH 4
+#define RNSF_DOWNLOADS_SCAN_MAX_DEPTH 8
 #define RNSF_SCAN_MAX_DIRECTORIES 20000UL
 #define RNSF_PARAM_MAX_BYTES (64U * 1024U)
 
@@ -86,11 +88,18 @@ static const char *file_format(const char *name)
     if (has_suffix_ci(name, ".ffpkg")) return "ffpkg";
     if (has_suffix_ci(name, ".exfat")) return "exfat";
     if (has_suffix_ci(name, ".pkg")) return "pkg";
-    if (has_suffix_ci(name, ".7z") || has_suffix_ci(name, ".zip") ||
-        has_suffix_ci(name, ".rar") || has_suffix_ci(name, ".7z.001") ||
-        has_suffix_ci(name, ".part1.rar") || has_suffix_ci(name, ".part01.rar")) {
-        return "archive";
-    }
+    if (has_suffix_ci(name, ".zip")) return "zip";
+    if (has_suffix_ci(name, ".rar") || has_suffix_ci(name, ".part1.rar") ||
+        has_suffix_ci(name, ".part01.rar")) return "rar";
+    if (has_suffix_ci(name, ".7z") || has_suffix_ci(name, ".7z.001")) return "7z";
+    if (has_suffix_ci(name, ".tar") || has_suffix_ci(name, ".tar.gz") ||
+        has_suffix_ci(name, ".tgz") || has_suffix_ci(name, ".tar.xz") ||
+        has_suffix_ci(name, ".txz")) return "tar";
+    if (has_suffix_ci(name, ".gz")) return "gzip";
+    if (has_suffix_ci(name, ".xz")) return "xz";
+    if (has_suffix_ci(name, ".bz2")) return "bzip2";
+    if (has_suffix_ci(name, ".chd")) return "chd";
+    if (has_suffix_ci(name, ".iso")) return "iso";
     return NULL;
 }
 
@@ -290,14 +299,26 @@ static int is_folder_game(const char *path, char *title, size_t title_size,
     return 1;
 }
 
+static int path_is_under_downloads(const char *path)
+{
+    const char *root = rnsf_downloads_root();
+    size_t length;
+    if (!root || !root[0] || !path) return 0;
+    length = strlen(root);
+    while (length > 1 && root[length - 1] == '/') length--;
+    return strncmp(path, root, length) == 0 &&
+           (path[length] == '/' || path[length] == '\0');
+}
+
 static void walk_directory(scan_work *work, const char *directory,
                            const char *storage, unsigned int depth,
                            dev_t root_device)
 {
     DIR *handle;
     struct dirent *entry;
-    if (depth > RNSF_SCAN_MAX_DEPTH || canceled() ||
-        work->directories_scanned >= RNSF_SCAN_MAX_DIRECTORIES) return;
+    if (depth > (path_is_under_downloads(directory) ?
+                 RNSF_DOWNLOADS_SCAN_MAX_DEPTH : RNSF_SCAN_MAX_DEPTH) ||
+        canceled() || work->directories_scanned >= RNSF_SCAN_MAX_DIRECTORIES) return;
     progress_path(directory, 1);
     work->directories_scanned++;
     handle = opendir(directory);
@@ -316,8 +337,9 @@ static void walk_directory(scan_work *work, const char *directory,
             const char *format = file_format(entry->d_name);
             progress_path(full_path, 0);
             work->files_scanned++;
-            if (format) {
-                (void)add_item(work, full_path, storage, format, 0,
+            if (format || path_is_under_downloads(full_path)) {
+                (void)add_item(work, full_path, storage,
+                               format ? format : "file", 0,
                                (uint64_t)info.st_size, NULL, NULL);
             }
             continue;
@@ -454,6 +476,22 @@ static void *scan_worker(void *unused)
     memcpy(g_library.volumes, work->volumes,
            sizeof(rnsf_storage_volume) * (size_t)work->volume_count);
     pthread_mutex_unlock(&g_library.lock);
+
+    /*
+     * Scan the configured Downloads directory first. This prevents a large
+     * internal data tree from consuming the bounded inventory before files
+     * explicitly managed by this application are indexed.
+     */
+    if (!canceled()) {
+        const char *downloads_root = rnsf_downloads_root();
+        struct stat downloads_info;
+        if (downloads_root && downloads_root[0] &&
+            stat(downloads_root, &downloads_info) == 0 &&
+            S_ISDIR(downloads_info.st_mode)) {
+            walk_directory(work, downloads_root, "Downloads", 0,
+                           downloads_info.st_dev);
+        }
+    }
 
     for (int i = 0; i < work->volume_count && !canceled(); i++) {
         const rnsf_storage_volume *volume = &work->volumes[i];
