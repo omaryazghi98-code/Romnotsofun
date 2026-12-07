@@ -1474,6 +1474,8 @@ int rnsf_downloads_start(const char *url, const char *filename,
     }
 }
 
+static void rnsf_dl_check_archive(rnsf_dl_job *job);
+
 int rnsf_downloads_extract(int id)
 {
     pthread_mutex_lock(&g_lock);
@@ -1599,10 +1601,7 @@ static int unzip_file(const char *zip_path, const char *target_dir)
         /* Local file header signature */
         if (memcmp(data + off, "PK\3\4", 4) != 0) break;
         /* version needed to extract (2 bytes) */
-        uint16_t ver = (uint16_t)data[off + 4] | ((uint16_t)data[off + 5] << 8);
         /* general purpose bit flag (2 bytes) */
-        uint16_t flag = (uint16_t)data[off + 6] | ((uint16_t)data[off + 7] << 8);
-        /* compression method (2 bytes) */
         uint16_t method = (uint16_t)data[off + 8] | ((uint16_t)data[off + 9] << 8);
         /* last mod file time (4 bytes) */
         /* last mod file date (4 bytes) */
@@ -1622,8 +1621,6 @@ static int unzip_file(const char *zip_path, const char *target_dir)
         /* disk number start (2 bytes) */
         /* internal attributes (2 bytes) */
         /* external attributes (4 bytes) */
-        uint32_t attr = (uint32_t)data[off + 42] | ((uint32_t)data[off + 43] << 8) |
-                   ((uint32_t)data[off + 44] << 16) | ((uint32_t)data[off + 45] << 24);
         /* offset of local file header relative to disk start */
         long header_off = (long)(data[off + 46] | (data[off + 47] << 8) |
                                  (data[off + 48] << 16) | (data[off + 49] << 24));
@@ -1707,10 +1704,6 @@ static void rnsf_dl_check_archive(rnsf_dl_job *job)
     char target[RNSF_MAX_PATH];
     snprintf(target, sizeof(target), "%.*s_extracted",
              (int)(ext - job->filename), job->filename);
-
-    /* Remove target if it already exists (fresh extraction) */
-    /* TODO: could add a simple rmtree or just let mkdir fail */
-    int exists = 0; /* simplified: assume we want fresh extraction */
 
     if (unzip_file(job->filename, target) == 0) {
         /* Update job filename to the extracted folder */
