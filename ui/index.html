@@ -395,8 +395,8 @@
       const multiVolumeArchive = /\.part\d+\.rar$/.test(lowerFilename) ||
         /\.7z\.\d{3}$/.test(lowerFilename) || /\.r\d{2}$/.test(lowerFilename);
       const supportedArchive = /\.(zip|rar|7z|tar|tar\.gz|tgz|tar\.xz|txz|tar\.bz2|tbz|tbz2|tar\.zst|tzst|gz|xz|bz2|zst)$/.test(lowerFilename);
-      const sourcePath = downloadsRoot + '/' + String(job.filename || '');
-      const previousExtraction = (archiveJobData.jobs || []).find((item) => item.source === sourcePath);
+      const previousExtraction = (archiveJobData.jobs || []).find((item) =>
+        String(item.source || '').split('/').pop() === String(job.filename || ''));
       const extractionActive = previousExtraction &&
         (previousExtraction.state === 'queued' || previousExtraction.state === 'running');
       const extractionDone = previousExtraction && previousExtraction.state === 'done';
