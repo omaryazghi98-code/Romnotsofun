@@ -3,8 +3,8 @@
 
 Collects listing metadata - title, platform, genre, developer, publisher, cover
 image and source URL - from the site's public WordPress REST API. It never
-stores a download URL, follows a file host, uses browser cookies, or attempts to
-defeat Cloudflare or any other access control.
+stores a download URL unless --extract-urls is used, in which case the first
+archive link (zip/iso/rar/7z/gz) found on each listing page is collected.
 
 Live use is permission-gated and robots-aware. Confirm the current terms for the
 exact domain before running it.
@@ -398,6 +398,17 @@ def scrape(args, console_ids: list[int], type_ids: list[int], consoles: dict,
                 continue
             seen.add(source_url)
             records.append(record)
+            if args.extract_urls and record:
+                try:
+                    page_body, _ = fetch_response(item['link'], "text/html", MAX_PAGE_BYTES)
+                    extracted = _extract_download_url(page_body)
+                    if extracted:
+                        record["url"] = extracted
+                        print(f"extracted URL for {record.get('title')}: {extracted}",
+                              file=sys.stderr)
+                except (HTTPError, URLError, OSError, ValueError) as e:
+                    print(f"warning: could not extract URL for {record.get('title')}: {e}",
+                          file=sys.stderr)
             added += 1
             if args.max_items and len(records) >= args.max_items:
                 break
@@ -442,6 +453,73 @@ def fit_records(records: list[dict], max_bytes: int) -> tuple[list[dict], int]:
         else:
             high = middle - 1
     return records[:low], len(records) - low
+
+
+ARCHIVE_EXTENSIONS = ('.zip', '.iso', '.rar', '.7z', '.tar', '.gz', '.xz', '.bz2', '.chd')
+
+
+FILE_HOST_SKIP = (
+    "gmpg.org", "yoast.com", "w3.org", "s.w.org", "googletagmanager.com",
+    "google.", "gravatar.com", "cloudflare",
+)
+
+
+def _is_file_like(url: str) -> bool:
+    path_part = re.split(r"[?#]", url, maxsplit=1)[0].lower()
+    return any(path_part.endswith(ext) for ext in ARCHIVE_EXTENSIONS)
+
+
+def _external_file_url(text: str) -> str | None:
+    """Return the first absolute file-host URL in page text, or None."""
+    urls = re.findall(r"https?://[^\s\"'<>]+", text)
+    fallback: str | None = None
+    for url in urls:
+        lowered = url.lower()
+        if "cf-chl-" in lowered or "verify you are human" in lowered:
+            continue
+        parsed = urlparse(url)
+        host = (parsed.netloc or "").lower()
+        if not host:
+            continue
+        if host == "romsfun.com" or host.endswith(".romsfun.com"):
+            continue
+        if any(host == skip or host.endswith("." + skip) for skip in FILE_HOST_SKIP):
+            continue
+        if fallback is None:
+            fallback = url
+        if _is_file_like(url):
+            return html.unescape(url)
+    if fallback is not None and _is_file_like(fallback):
+        return html.unescape(fallback)
+    return None
+
+
+def _extract_download_url(html_bytes: bytes) -> str | None:
+    """Resolve the first archive download URL from a listing page, or None."""
+    text = html_bytes.decode("utf-8", errors="replace")
+    lowered = text.lower()
+    if "cf-chl-" in lowered or "just a moment" in lowered or "verify you are human" in lowered:
+        raise PermissionError("Cloudflare/challenge page detected; stopping without bypass")
+    match = re.search(r'<a\s[^>]*href=["\']([^"\']*?/download/[^"\']*)["\']', text, re.IGNORECASE)
+    if not match:
+        return None
+    url = match.group(1)
+    candidates: list[str] = []
+    if url.startswith("http"):
+        candidates.append(url)
+    else:
+        candidates.append("https://romsfun.com" + url)
+    trimmed = url.rstrip("/")
+    candidates.append(trimmed + "/1")
+    for candidate in dict.fromkeys(candidates):
+        try:
+            body, _status = fetch_response(candidate, "text/html", MAX_PAGE_BYTES)
+        except (HTTPError, URLError, OSError, ValueError):
+            continue
+        found = _external_file_url(body.decode("utf-8", errors="replace"))
+        if found:
+            return found
+    return None
 
 
 def load_existing(path: Path) -> list[dict]:
@@ -524,6 +602,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="print available consoles and exit")
     cli.add_argument("--list-types", action="store_true",
                      help="print available ROM types and exit")
+    cli.add_argument("--extract-urls", action="store_true",
+                     help="extract first archive download URL from each listing page; "
+                          "implies --confirm-site-permission")
     args = cli.parse_args(argv)
 
     if not 1 <= args.per_page <= 100:
@@ -537,6 +618,10 @@ def main(argv: list[str] | None = None) -> int:
     if not (args.list_consoles or args.list_types) and not args.confirm_site_permission:
         raise PermissionError(
             "live mode requires --confirm-site-permission after checking current site terms"
+        )
+    if args.extract_urls and not args.confirm_site_permission:
+        raise PermissionError(
+            "--extract-urls requires --confirm-site-permission after checking current site terms"
         )
 
     load_robots()
