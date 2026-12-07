@@ -71,6 +71,8 @@ int main(void)
         return 2;
     }
     rnsf_notify("RomNotSoFun: port 7070 is open");
+    /* Engine setup is lightweight; only the first extraction creates a worker. */
+    initialize_archive();
 
 #ifdef RNSF_PS5
     /*
@@ -86,7 +88,6 @@ int main(void)
     if (thread_result == 0) {
         rnsf_startup_log("HTTP request loop launched on dedicated thread");
         initialize_downloads();
-        initialize_archive();
         initialize_library();
         thread_result = pthread_join(http_thread, NULL);
         if (thread_result != 0) {
@@ -100,11 +101,9 @@ int main(void)
     rnsf_startup_log("could not create HTTP thread (%d); using synchronous fallback",
                      thread_result);
     initialize_downloads();
-    initialize_archive();
     initialize_library();
 #else
     initialize_downloads();
-    initialize_archive();
     initialize_library();
 #endif
 
