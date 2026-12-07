@@ -9,6 +9,7 @@ certificate verification behaviour against a local TLS origin.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -20,10 +21,15 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PAYLOAD = bytes(range(256)) * 40  # 10240 deterministic bytes
+_archive_buffer = io.BytesIO()
+with zipfile.ZipFile(_archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as _archive:
+    _archive.writestr("from-download/extracted.txt", "download-to-extract works")
+ARCHIVE_PAYLOAD = _archive_buffer.getvalue()
 
 
 class OriginHandler(BaseHTTPRequestHandler):
@@ -47,6 +53,8 @@ class OriginHandler(BaseHTTPRequestHandler):
         try:
             if self.path == "/file.bin":
                 self._send_body(200, PAYLOAD, [("Content-Type", "application/octet-stream")])
+            elif self.path == "/archive.zip":
+                self._send_body(200, ARCHIVE_PAYLOAD, [("Content-Type", "application/zip")])
             elif self.path == "/redirect":
                 self._send_body(302, b"", [("Location", "/file.bin")])
             elif self.path == "/chunked":
@@ -206,6 +214,21 @@ class AppProcess:
             self.process.wait(timeout=3)
 
 
+def wait_for_archive_job(base: str, job_id: int, states: set[str],
+                         timeout: float = 15.0) -> dict:
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        _, data = request_json(base + "/api/archive/jobs")
+        for job in data["jobs"]:
+            if job["id"] == job_id:
+                last = job
+                if job["state"] in states:
+                    return job
+        time.sleep(0.1)
+    raise AssertionError(f"archive job {job_id} never reached {states}; last={last}")
+
+
 def wait_for_job(job_id: int, states: set[str], timeout: float = 15.0) -> dict:
     deadline = time.time() + timeout
     last = None
@@ -332,6 +355,20 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert job["filename"] == "file.bin"
     assert job["tls"] is None
     assert_payload(app.download_dir / "file.bin")
+
+    # A completed download can be sent directly to the multi-format extractor
+    # without first rescanning the Downloads inventory.
+    archive_download = start_download(base, origin + "/archive.zip",
+                                      filename="archive-from-download.zip")
+    archive_download = wait_for_job(archive_download["id"], {"done"})
+    status, extraction = request_json(
+        base + f"/api/downloads/{archive_download['id']}/extract", method="POST"
+    )
+    assert status == 202, extraction
+    archive_job = wait_for_archive_job(base, extraction["archive_job_id"], {"done"})
+    assert archive_job["state"] == "done", archive_job
+    assert (app.download_dir / "archive-from-download_extracted" /
+            "from-download" / "extracted.txt").read_text() == "download-to-extract works"
 
     # Redirect following.
     job = start_download(base, origin + "/redirect")
