@@ -42,6 +42,9 @@ typedef struct {
  */
 int rnsf_downloads_init(void);
 
+/* Whether download storage and its worker are available. */
+int rnsf_downloads_available(void);
+
 /* Number of queued or running jobs; used to block unsafe payload handovers. */
 int rnsf_downloads_active_count(void);
 
