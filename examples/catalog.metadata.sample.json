@@ -1,0 +1,19 @@
+{
+  "name": "RomNotSoFun Metadata Catalogue",
+  "version": 1,
+  "generated_at": "2026-12-06T00:00:00Z",
+  "source_policy": "Metadata references only; no download links are collected.",
+  "items": [
+    {
+      "id": "romsfun-example-001",
+      "title": "Example Game",
+      "platform": "PS5",
+      "region": "USA",
+      "genre": "Action",
+      "source": "romsfun.com",
+      "source_url": "https://romsfun.com/example-game/",
+      "ownership_verified": false,
+      "notes": "Metadata reference only. Add an authorized file URL separately if applicable."
+    }
+  ]
+}

@@ -16,10 +16,10 @@ browser) and fetched files are written straight to console storage.
 - A C11 HTTP service for the PS5 payload SDK (port `7070`).
 - A responsive dashboard with Overview, Library, **Downloads** and Storage.
 - A **Store** tab that browses a `catalog.json` you control (covers, search,
-  sort) and queues one-click downloads through the same engine:
-  - homebrew, freeware, public-domain classics, or files you backed up yourself
-  - see [`examples/catalog.sample.json`](examples/catalog.sample.json) for the
-    format
+  sort), including metadata-only game references and authorized file entries:
+  - download actions appear only when an entry has a direct file URL you are authorized to use
+  - metadata-only entries link to their source listing and never become download links automatically
+  - see [`examples/catalog.sample.json`](examples/catalog.sample.json) and [`examples/catalog.metadata.sample.json`](examples/catalog.metadata.sample.json)
 - A download engine that runs **on the console**:
   - `http://` and `https://` URLs (HTTPS via mbedTLS when built with `make deps`)
   - background worker thread with a job queue, progress and cancellation
@@ -41,6 +41,25 @@ browser) and fetched files are written straight to console storage.
 
 Nothing is uploaded anywhere; the app only pulls the URLs you give it. Only
 download content you have the right to use.
+
+## Build a metadata catalogue
+
+The offline importer accepts RomsFun listing URLs from a text file or HTML pages
+that you saved manually in a browser. It extracts canonical URLs, Open Graph
+metadata, page titles and supported JSON-LD fields. It does not crawl the site,
+resolve file-hosting links, bypass anti-bot controls, or fetch game files.
+
+```bash
+python3 tools/catalogue_builder.py romsfun-links.txt --platform PS5 --region USA --output catalog.json
+# Or parse a directory of browser-saved HTML pages:
+python3 tools/catalogue_builder.py ./saved-romsfun-pages --platform PS5 --output catalog.json
+```
+
+The importer merges by canonical listing URL by default; use `--replace` to
+rebuild. Copy the resulting `catalog.json` to `/data/RomNotSoFun/catalog.json`
+on the PS5, then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md)
+for details and limitations. Imported entries are references only and begin
+with `ownership_verified: false`.
 
 ## Build on Linux / WSL
 
@@ -152,11 +171,12 @@ the right to download (your own rips, homebrew, freeware), and point
 }
 ```
 
-Required fields per item: `title` and `url`. Everything else is optional and
-shown in the grid when present. The server passes the file through unchanged
-(the UI skips items missing a title or URL), rejects files over 2 MB or that
-are not JSON, and never fetches the catalog itself — covers are loaded directly
-by the browser.
+Every item needs `title`. The direct-download `url` is optional: without it,
+a record can still appear as a metadata-only card with a `source_url` link.
+Only entries with an explicitly supplied direct `url` show a Download action.
+The importer never turns a listing page into a file URL. The server passes the
+catalogue through unchanged, rejects files over 2 MB or that are not JSON, and
+never fetches the catalogue itself — covers are loaded directly by the browser.
 
 ## Development commands
 
@@ -170,10 +190,11 @@ make ui         # regenerate the embedded dashboard header
 make clean      # remove generated outputs
 ```
 
-Run the test suite that CI uses:
+Run the host smoke test and catalogue importer tests:
 
 ```bash
 make host && python3 tools/host-smoke.py build/romnotsofun-host
+python3 -m unittest discover -s tests -p 'test_catalogue_builder.py'
 ```
 
 ## Project layout
@@ -191,8 +212,10 @@ src/
 ui/
   index.html        dashboard UI (no external JS/CSS dependencies)
 examples/
-  catalog.sample.json  template for the Store catalog
+  catalog.sample.json  template for authorized direct-file entries
+  catalog.metadata.sample.json  template for metadata-only references
 tools/
+  catalogue_builder.py  offline metadata catalogue importer
   embed_ui.py       embeds the UI into a C header
   host-smoke.py     host HTTP + HTTPS smoke test
 docs/
