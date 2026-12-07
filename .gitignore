@@ -10,3 +10,5 @@ startup.log
 Thumbs.db
 deps/
 downloads/
+/catalog.json
+/catalog.json.tmp
