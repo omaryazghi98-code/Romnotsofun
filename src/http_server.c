@@ -500,23 +500,46 @@ static void handle_remove(int client, int id)
 
 static void handle_extract(int client, int id)
 {
-    int result = rnsf_downloads_extract(id);
+    rnsf_dl_job download;
+    char source[RNSF_ARCHIVE_PATH_MAX];
+    char error[RNSF_ARCHIVE_ERROR_MAX];
+    int written;
+    int archive_job_id;
 
-    if (result == -1) {
+    if (rnsf_downloads_get(id, &download) != 0) {
         respond_error(client, 404, "Not Found", "no such download");
         return;
     }
-    if (result == -2) {
+    if (download.state != RNSF_DL_DONE) {
         respond_error(client, 409, "Conflict",
-                      "download is not ready for extraction");
+                      "download must finish successfully before extraction");
         return;
     }
-    if (result == -3) {
-        respond_error(client, 501, "Not Implemented",
-                      "the legacy ZIP extractor was disabled; safe multi-format extraction is being rebuilt");
+
+    written = snprintf(source, sizeof(source), "%s/%s",
+                       rnsf_downloads_root(), download.filename);
+    if (written <= 0 || (size_t)written >= sizeof(source)) {
+        respond_error(client, 400, "Bad Request", "download path is too long");
         return;
     }
-    respond(client, 204, "No Content", "text/plain; charset=utf-8", NULL, 0);
+    archive_job_id = rnsf_archive_queue(source, error, sizeof(error));
+    if (archive_job_id == -2) {
+        respond_error(client, 503, "Service Unavailable", error);
+        return;
+    }
+    if (archive_job_id < 0) {
+        respond_error(client, 400, "Bad Request", error);
+        return;
+    }
+    {
+        char buffer[128];
+        string_builder sb;
+        sb_init(&sb, buffer, sizeof(buffer));
+        sb_appendf(&sb, "{\"status\":\"queued\",\"archive_job_id\":%d}",
+                   archive_job_id);
+        respond(client, 202, "Accepted", "application/json; charset=utf-8",
+                sb.data, sb.length);
+    }
 }
 
 static void handle_archive_jobs(int client)
