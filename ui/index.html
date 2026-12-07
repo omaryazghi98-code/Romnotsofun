@@ -571,8 +571,11 @@
         detail.textContent = [String(item.format || 'file').toUpperCase(),
           formatLocalBytes(item.size_bytes), item.storage].filter(Boolean).join(' · ');
         identity.append(title, path, detail);
-        if (!item.is_directory &&
-            ['zip', 'rar', '7z', 'tar', 'gzip', 'xz', 'bzip2'].includes(String(item.format || '').toLowerCase())) {
+        const lowerPath = String(item.path || '').toLowerCase();
+        const multiVolume = /\.part\d+\.rar$/.test(lowerPath) ||
+          /\.7z\.\d{3}$/.test(lowerPath) || /\.r\d{2}$/.test(lowerPath);
+        if (!item.is_directory && !multiVolume &&
+            ['zip', 'rar', '7z', 'tar', 'gzip', 'xz', 'bzip2', 'zstd'].includes(String(item.format || '').toLowerCase())) {
           const extract = document.createElement('button');
           extract.type = 'button';
           extract.textContent = 'Extract';

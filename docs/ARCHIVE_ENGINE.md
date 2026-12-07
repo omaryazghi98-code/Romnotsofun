@@ -8,7 +8,7 @@ The read-only scanner indexes every regular file below the configured Downloads 
 
 ## Archive support
 
-The extraction worker uses the statically linked libarchive library. It supports common ZIP (including DEFLATE), RAR/RAR5, 7-Zip, TAR, gzip, XZ and bzip2 formats when the corresponding filter is present in the linked library. Multi-volume archives are not assembled automatically; password-protected archives are not supported.
+The extraction worker uses the statically linked libarchive library. It supports common ZIP (including DEFLATE), RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard formats when the corresponding filter is present in the linked library. Multi-volume archives are not assembled automatically; password-protected archives are not supported.
 
 Queue an extraction for an existing file inside Downloads:
 

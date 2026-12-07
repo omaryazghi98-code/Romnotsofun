@@ -221,7 +221,7 @@ jobs:
               '- Console toast notifications for startup, the ready http://<lan-ip>:7070 address, a busy port, and a failed bind.',
               '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
-              '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ and bzip2.',
+              '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard.',
               '- Archive extraction rejects traversal paths, links and special files; uses exclusive file creation and staging directories; preserves original archives.',
               '- Archive job progress, cancellation and bounded entry/expanded-size limits.'
               '',

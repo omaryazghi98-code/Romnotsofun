@@ -337,7 +337,11 @@ static int extract_archive(const rnsf_archive_job *job, char *error,
 
     base = strrchr(job->source, '/');
     base = base ? base + 1 : job->source;
-    snprintf(source_name, sizeof(source_name), "%s", base);
+    if (strlen(base) >= sizeof(source_name)) {
+        snprintf(error, error_size, "archive filename is too long");
+        goto done;
+    }
+    memcpy(source_name, base, strlen(base) + 1);
     {
         char *dot = strrchr(source_name, '.');
         if (dot && dot != source_name) *dot = '\0';

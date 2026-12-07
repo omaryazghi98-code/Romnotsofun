@@ -94,10 +94,13 @@ static const char *file_format(const char *name)
     if (has_suffix_ci(name, ".7z") || has_suffix_ci(name, ".7z.001")) return "7z";
     if (has_suffix_ci(name, ".tar") || has_suffix_ci(name, ".tar.gz") ||
         has_suffix_ci(name, ".tgz") || has_suffix_ci(name, ".tar.xz") ||
-        has_suffix_ci(name, ".txz")) return "tar";
+        has_suffix_ci(name, ".txz") || has_suffix_ci(name, ".tar.bz2") ||
+        has_suffix_ci(name, ".tbz2") || has_suffix_ci(name, ".tar.zst") ||
+        has_suffix_ci(name, ".tzst")) return "tar";
     if (has_suffix_ci(name, ".gz")) return "gzip";
     if (has_suffix_ci(name, ".xz")) return "xz";
-    if (has_suffix_ci(name, ".bz2")) return "bzip2";
+    if (has_suffix_ci(name, ".bz2") || has_suffix_ci(name, ".tbz")) return "bzip2";
+    if (has_suffix_ci(name, ".zst")) return "zstd";
     if (has_suffix_ci(name, ".chd")) return "chd";
     if (has_suffix_ci(name, ".iso")) return "iso";
     return NULL;
