@@ -18,10 +18,9 @@ int main(void)
     rnsf_notify("RomNotSoFun %s starting", RNSF_VERSION);
 
     /*
-     * Bind before touching storage or starting the scan thread. Once this
-     * returns, the process owns the port, so an active payload always has a
-     * reachable dashboard. If the port is busy, the handover logic decides
-     * whether to wait, take over, or exit.
+     * Bind before touching storage or starting background work. Once this
+     * returns, the process owns the port, so an active payload can expose the
+     * dashboard as early as possible.
      */
     int server = http_server_open(7070);
     if (server < 0) {
@@ -44,11 +43,14 @@ int main(void)
     }
 
     rnsf_library_init();
-    if (rnsf_library_start_scan() != 0) {
-        rnsf_startup_log("warning: initial library scan could not start");
-    } else {
-        rnsf_startup_log("initial library scan started");
-    }
+    /*
+     * Storage traversal is deliberately on-demand. Keep recursive mount
+     * scanning out of the payload's critical startup path so the HTTP server
+     * remains reachable even on firmware/mount layouts that stress scanning.
+     * The dashboard's Scan downloads / Scan library buttons call the same
+     * scanner through /api/library/scan.
+     */
+    rnsf_startup_log("library scanner ready; initial scan deferred until requested");
 
     rnsf_startup_log("entering the HTTP request loop");
     int result = http_server_serve(server, 7070);
