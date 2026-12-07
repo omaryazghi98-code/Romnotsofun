@@ -63,7 +63,10 @@ def main() -> int:
         with tarfile.open(tar_path, "w:gz") as archive:
             payload = b"tar extraction works"
             import io
-            item = tarfile.TarInfo("folder/game.txt")
+            root_entry = tarfile.TarInfo("./")
+            root_entry.type = tarfile.DIRTYPE
+            archive.addfile(root_entry)
+            item = tarfile.TarInfo("./folder/game.txt")
             item.size = len(payload)
             archive.addfile(item, io.BytesIO(payload))
         with zipfile.ZipFile(traversal_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
