@@ -506,6 +506,11 @@ static void handle_extract(int client, int id)
                       "download is not ready for extraction");
         return;
     }
+    if (result == -3) {
+        respond_error(client, 501, "Not Implemented",
+                      "the legacy ZIP extractor was disabled; safe multi-format extraction is being rebuilt");
+        return;
+    }
     respond(client, 204, "No Content", "text/plain; charset=utf-8", NULL, 0);
 }
 

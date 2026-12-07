@@ -398,16 +398,6 @@
           refreshDownloads();
         });
         actions.appendChild(remove);
-        if (job.state === 'done') {
-          const extract = document.createElement('button');
-          extract.type = 'button';
-          extract.textContent = 'Extract';
-          extract.addEventListener('click', async () => {
-            await fetch('/api/downloads/' + job.id + '/extract', { method: 'POST' }).catch(() => {});
-            refreshDownloads();
-          });
-          actions.appendChild(extract);
-        }
       }
       bottom.appendChild(actions);
 

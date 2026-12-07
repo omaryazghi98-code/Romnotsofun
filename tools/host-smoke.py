@@ -242,7 +242,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     _, health = request_json(base + "/api/health")
     assert health["name"] == "RomNotSoFun"
     assert health["status"] == "ok"
-    assert str(health["version"]).startswith("0.4.0"), health
+    assert health["version"] and isinstance(health["version"], str), health
     assert health["https"] is tls_capable
     assert health["build_commit"]
 
@@ -260,6 +260,11 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert found["folder"]["title"] == "Test Game", found
     assert found["folder"]["title_id"] == "CUSA12345", found
     assert "ffpfsc" in found, found
+    download_formats = {item["format"] for item in library["items"]
+                        if item["path"].startswith(str(app.download_dir) + "/")}
+    assert "zip" in download_formats, download_formats
+    assert "file" in download_formats, download_formats
+    assert (app.download_dir / "pre-existing.zip").read_bytes() == b"old archive must remain untouched"
     _, storage = request_json(base + "/api/storage")
     assert storage["count"] == 1, storage
     assert storage["volumes"][0]["kind"] == "test", storage
@@ -431,6 +436,10 @@ def main() -> int:
 
     origin_handle, http_port, https_port, cert_dir = start_origin()
     download_root = Path(tempfile.mkdtemp(prefix="rnsf-dl-"))
+    (download_root / "pre-existing.zip").write_bytes(b"old archive must remain untouched")
+    nested_downloads = download_root / "nested" / "folder"
+    nested_downloads.mkdir(parents=True)
+    (nested_downloads / "mystery.dat").write_bytes(b"unknown extension indexed from Downloads")
     catalog_dir = Path(tempfile.mkdtemp(prefix="rnsf-cat-"))
     catalog_path = catalog_dir / "catalog.json"
     catalog_path.write_text(

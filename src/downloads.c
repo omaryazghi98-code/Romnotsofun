@@ -1266,8 +1266,6 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     return RNSF_JOB_OK;
 }
 
-static void rnsf_dl_check_archive(rnsf_dl_job *job);
-
 static void run_job(int index)
 {
     rnsf_dl_job *job = &g_jobs[index];
@@ -1291,8 +1289,6 @@ static void run_job(int index)
     if (result == RNSF_JOB_OK) {
         job->state = RNSF_DL_DONE;
         job->error[0] = '\0';
-        /* After successful download, check for archive and offer extraction */
-        rnsf_dl_check_archive(job);
     } else if (result == RNSF_JOB_CANCELED || canceled) {
         job->state = RNSF_DL_CANCELED;
         job->error[0] = '\0';
@@ -1479,22 +1475,16 @@ int rnsf_downloads_start(const char *url, const char *filename,
 
 int rnsf_downloads_extract(int id)
 {
+    int found = 0;
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < RNSF_DOWNLOADS_MAX; i++) {
-        if (g_jobs[i].id != id || g_jobs[i].state == RNSF_DL_NONE) {
-            pthread_mutex_unlock(&g_lock);
-            return -1;
+        if (g_jobs[i].id == id && g_jobs[i].state != RNSF_DL_NONE) {
+            found = 1;
+            break;
         }
-        if (g_jobs[i].state != RNSF_DL_DONE) {
-            pthread_mutex_unlock(&g_lock);
-            return -2;
-        }
-        rnsf_dl_check_archive(&g_jobs[i]);
-        pthread_mutex_unlock(&g_lock);
-        return 0;
     }
     pthread_mutex_unlock(&g_lock);
-    return -1;
+    return found ? -3 : -1;
 }
 
 int rnsf_downloads_cancel(int id)
@@ -1570,148 +1560,4 @@ int rnsf_downloads_get(int id, rnsf_dl_job *out)
     }
     pthread_mutex_unlock(&g_lock);
     return found;
-}
-
-/* Minimal ZIP extractor (public domain, adapted for PS5 payload).
-   Supports ZIP files with stored (uncompressed) entries only.
-   Extracts each entry into <target_dir>/<entry_name>/,
-   preserving directory structure where entries have paths.
-   Returns 0 on success, -1 on error. */
-static int unzip_file(const char *zip_path, const char *target_dir)
-{
-    FILE *zf = fopen(zip_path, "rb");
-    if (!zf) return -1;
-
-    /* Read entire ZIP into memory (ZIPs are typically < 100 MB for homebrew) */
-    fseek(zf, 0, SEEK_END);
-    long zsize = ftell(zf);
-    if (zsize < 32 || zsize > 100 * 1024 * 1024) { fclose(zf); return -1; }
-    unsigned char *data = (unsigned char *)malloc(zsize);
-    if (!data) { fclose(zf); return -1; }
-    fseek(zf, 0, SEEK_SET);
-    if (fread(data, 1, (size_t)zsize, zf) != (size_t)zsize) { free(data); fclose(zf); return -1; }
-    fclose(zf);
-
-    /* Verify ZIP signature at start */
-    if (memcmp(data + 0, "PK\3\4", 4) != 0) { free(data); return -1; }
-
-    int err = 0;
-    long off = 0;
-    /* Walk entries */
-    while (off + 46 <= zsize) {
-        /* Local file header signature */
-        if (memcmp(data + off, "PK\3\4", 4) != 0) break;
-        /* version needed to extract (2 bytes) */
-        /* general purpose bit flag (2 bytes) */
-        uint16_t method = (uint16_t)data[off + 8] | ((uint16_t)data[off + 9] << 8);
-        /* last mod file time (4 bytes) */
-        /* last mod file date (4 bytes) */
-        /* crc-32 (4 bytes) */
-        /* compressed size (4 bytes) */
-        uint32_t comp_size = (uint32_t)data[off + 18] | ((uint32_t)data[off + 19] << 8) |
-                        ((uint32_t)data[off + 20] << 16) | ((uint32_t)data[off + 21] << 24);
-        /* uncompressed size (4 bytes) */
-        uint32_t uncomp_size = (uint32_t)data[off + 22] | ((uint32_t)data[off + 23] << 8) |
-                          ((uint32_t)data[off + 24] << 16) | ((uint32_t)data[off + 25] << 24);
-        /* filename length (2 bytes) */
-        uint16_t fn_len = (uint16_t)data[off + 26] | ((uint16_t)data[off + 27] << 8);
-        /* extra field length (2 bytes) */
-        uint16_t extra_len = (uint16_t)data[off + 28] | ((uint16_t)data[off + 29] << 8);
-        /* file comment length (2 bytes) */
-        uint16_t comment_len = (uint16_t)data[off + 30] | ((uint16_t)data[off + 31] << 8);
-        /* disk number start (2 bytes) */
-        /* internal attributes (2 bytes) */
-        /* external attributes (4 bytes) */
-        /* offset of local file header relative to disk start */
-        long header_off = (long)(data[off + 46] | (data[off + 47] << 8) |
-                                 (data[off + 48] << 16) | (data[off + 49] << 24));
-        /* sanity check */
-        if (header_off < 0 || header_off + 30 + fn_len + extra_len > zsize) break;
-
-        /* Read filename */
-        if (off + 30 + fn_len + extra_len > zsize) break;
-        char fname[1024];
-        memcpy(fname, data + off + 30, fn_len);
-        fname[fn_len] = '\0';
-        /* strip leading directory components for safety */
-        char *base = fname;
-        while (*base == '/') base++;
-        /* target path */
-        char target[2048];
-        snprintf(target, sizeof(target), "%s/%s", target_dir, base);
-
-        /* Determine if entry is a directory (filename ends with '/' or sizes are 0) */
-        int is_dir = (fn_len > 0 && fname[fn_len - 1] == '/') ||
-                     (comp_size == 0 && uncomp_size == 0);
-
-        if (!is_dir) {
-            /* Extract compressed data */
-            long comp_data_start = header_off + 30 + fn_len + extra_len;
-            long uncomp_data_start = -1;
-            /* For stored method, compressed = uncompressed */
-            if (method == 0) {
-                uncomp_data_start = comp_data_start;
-            } else {
-                /* unsupported compression */
-                err = -1; break;
-            }
-
-            if (uncomp_data_start >= 0 && uncomp_data_start + uncomp_size <= zsize) {
-                FILE *ef = fopen(target, "wb");
-                if (!ef) { err = -1; break; }
-                fwrite(data + uncomp_data_start, 1, uncomp_size, ef);
-                fclose(ef);
-            } else {
-                err = -1; break;
-            }
-        } else {
-            /* Create directory */
-            mkdir(target, 0755);
-        }
-
-        /* Advance to next entry */
-        long rec_len = 30 + fn_len + extra_len + (comment_len ? 2 + comment_len : 0);
-        if (off + rec_len > zsize) break;
-        off += rec_len;
-    }
-    free(data);
-    return err;
-}
-
-/* Check if the job's downloaded file is a ZIP archive,
-   and if so, extract it into a subdirectory named after the ZIP
-   (without the .zip suffix). Updates job->filename to the folder path.
-   Called after download completes. */
-static void rnsf_dl_check_archive(rnsf_dl_job *job)
-{
-    if (job->state != RNSF_DL_DONE || job->filename[0] == '\0')
-        return;
-
-    /* Only handle .zip extension (case-insensitive) */
-    char *ext = strrchr(job->filename, '.');
-    if (!ext) return;
-    {
-        size_t len = strlen(ext);
-        char lower[16];
-        if (len >= sizeof(lower)) return;
-        for (size_t i = 0; i < len; ++i) {
-            lower[i] = (char)tolower((unsigned char)ext[i]);
-        }
-        lower[len] = '\0';
-        if (strncmp(lower, ".zip", 4) != 0) return;
-    }
-
-    /* Build target directory: remove .zip, append _extracted */
-    char target[1024];
-    snprintf(target, sizeof(target), "%.*s_extracted",
-             (int)(ext - job->filename), job->filename);
-
-    if (unzip_file(job->filename, target) == 0) {
-        /* Update job filename to the extracted folder */
-        snprintf(job->filename, sizeof(job->filename), "%.127s", target);
-        /* Report in TLS note */
-        snprintf(job->tls_note, sizeof(job->tls_note),
-                 "extracted ZIP to %.140s", target);
-    }
-    /* If extraction fails, keep original filename; tls_note stays empty */
 }

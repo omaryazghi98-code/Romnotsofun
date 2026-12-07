@@ -4,7 +4,7 @@ A PS5 homebrew personal game-archive dashboard with **in-app downloads**. The
 project is being built as a local-first preservation tool: it fetches files you
 ask for directly onto the console, catalogues content you already keep, and indexes accessible local archive files without modifying them.
 
-**Current stage: 0.4 — local library scanner + safe payload handover.** The app runs as an
+**Current development line: 0.5 — priority Downloads inventory and archive-engine rebuild.** The app runs as an
 ELF payload on the console: its dashboard, its store and its downloads all
 happen on the PS5 itself. No PC and no side-serving web server is required —
 open the dashboard from any browser on your LAN (including the console's own
@@ -24,7 +24,7 @@ browser) and fetched files are written straight to console storage.
   - background worker thread with a job queue, progress and cancellation
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
-- Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, and indexes known container/archive extensions by filename.
+- Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, prioritizes the configured Downloads folder, and indexes every regular file there (including unfamiliar extensions).
 - Port-based single-instance enforcement plus loopback-only payload handover. The payload binds port 7070 before any storage or scanner work, so a running process always has a reachable dashboard. If the port is busy it identifies the occupant with a timeout-bounded loopback probe; a newer ELF asks the running copy to exit cleanly, and the handover is refused while downloads are active. A 0.3.x build predates the endpoint, so the first 0.4.x update needs a full restart or a manual unload; the waiting payload takes the port as soon as the old one is gone. Startup diagnostics go to `/data/RomNotSoFun/startup.log`.
 - Build version and commit exposed through `/api/health` and displayed in the dashboard header.
 - A JSON API: health, storage volumes, library scan/list/cancel, download list/start/cancel/remove, and local payload replacement.
@@ -81,7 +81,7 @@ then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md) for
 details and limitations. Imported entries are references only and begin with
 `ownership_verified: false`; they never contain a download URL. The live
 importer is documented in [ROMSFUN_SCRAPER.md](docs/ROMSFUN_SCRAPER.md);
-storage scanning is documented in [STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md).
+storage scanning is documented in [STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md). The previous stored-only ZIP extractor has been disabled because it could not safely handle modern archives; a bounded, multi-format extraction engine is a separate development task.
 
 ## Build on Linux / WSL
 
