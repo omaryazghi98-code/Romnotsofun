@@ -8,6 +8,48 @@
 
 #include <unistd.h>
 
+#ifdef RNSF_PS5
+#include <pthread.h>
+
+typedef struct {
+    int server;
+    int result;
+} rnsf_http_thread_args;
+
+static void *rnsf_http_thread(void *opaque)
+{
+    rnsf_http_thread_args *args = (rnsf_http_thread_args *)opaque;
+    args->result = http_server_serve(args->server, 7070);
+    return NULL;
+}
+#endif
+
+static void initialize_downloads(void)
+{
+    rnsf_startup_log("initializing download storage and worker");
+    if (rnsf_downloads_init() != 0) {
+        rnsf_startup_log("download subsystem unavailable; dashboard will remain online");
+    } else {
+        rnsf_startup_log("download subsystem ready; root: %s", rnsf_downloads_root());
+    }
+}
+
+static void initialize_archive(void)
+{
+    rnsf_startup_log("initializing archive worker");
+    if (rnsf_archive_init() != 0) {
+        rnsf_startup_log("archive worker could not start");
+    } else {
+        rnsf_startup_log("archive engine ready: %s", rnsf_archive_version());
+    }
+}
+
+static void initialize_library(void)
+{
+    rnsf_library_init();
+    rnsf_startup_log("library scanner ready; initial scan deferred until requested");
+}
+
 int main(void)
 {
     rnsf_startup_log_init();
@@ -18,9 +60,8 @@ int main(void)
     rnsf_notify("RomNotSoFun %s starting", RNSF_VERSION);
 
     /*
-     * Bind before touching storage or starting background work. Once this
-     * returns, the process owns the port, so an active payload can expose the
-     * dashboard as early as possible.
+     * Bind before touching storage or starting background work. This also
+     * makes single-instance handover deterministic.
      */
     int server = http_server_open(7070);
     if (server < 0) {
@@ -32,35 +73,37 @@ int main(void)
 
 #ifdef RNSF_PS5
     /*
-     * Temporary startup isolation build: the console log shows that rc.60
-     * stops immediately before entering http_server_serve(). Do not create
-     * either background worker here. If the dashboard remains reachable,
-     * re-enable these workers individually to identify the failing init.
+     * Start accepting HTTP requests independently from storage initialization.
+     * A slow or unavailable mount must not prevent the dashboard from coming
+     * online. Download readiness is exposed through /api/health and
+     * /api/downloads. Archive startup remains isolated in this recovery build.
      */
-    rnsf_startup_log("diagnostic mode: downloads and archive workers skipped");
-    rnsf_startup_log("diagnostic mode: automatic storage scan skipped");
+    rnsf_http_thread_args args = { server, -1 };
+    pthread_t http_thread;
+    int thread_result = pthread_create(&http_thread, NULL, rnsf_http_thread, &args);
+    if (thread_result == 0) {
+        rnsf_startup_log("HTTP request loop launched on dedicated thread");
+        initialize_downloads();
+        initialize_library();
+        rnsf_startup_log("archive worker deferred in PS5 recovery build; extraction unavailable");
+        thread_result = pthread_join(http_thread, NULL);
+        if (thread_result != 0) {
+            rnsf_startup_log("could not join HTTP thread: %d", thread_result);
+            return 3;
+        }
+        rnsf_startup_log("HTTP server exited with status %d", args.result);
+        return args.result;
+    }
+
+    rnsf_startup_log("could not create HTTP thread (%d); using synchronous fallback",
+                     thread_result);
+    initialize_downloads();
+    initialize_library();
+    rnsf_startup_log("archive worker deferred in PS5 recovery build; extraction unavailable");
 #else
-    if (rnsf_downloads_init() != 0) {
-        rnsf_startup_log("warning: download storage unavailable; the dashboard will still run");
-    } else {
-        rnsf_startup_log("download root: %s", rnsf_downloads_root());
-    }
-
-    if (rnsf_archive_init() != 0) {
-        rnsf_startup_log("warning: archive worker could not start");
-    } else {
-        rnsf_startup_log("archive engine ready: %s", rnsf_archive_version());
-    }
-
-    rnsf_library_init();
-    /*
-     * Storage traversal is deliberately on-demand. Keep recursive mount
-     * scanning out of the payload's critical startup path so the HTTP server
-     * remains reachable even on firmware/mount layouts that stress scanning.
-     * The dashboard's Scan downloads / Scan library buttons call the same
-     * scanner through /api/library/scan.
-     */
-    rnsf_startup_log("library scanner ready; initial scan deferred until requested");
+    initialize_downloads();
+    initialize_archive();
+    initialize_library();
 #endif
 
     rnsf_startup_log("entering the HTTP request loop");
