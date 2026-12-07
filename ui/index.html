@@ -67,7 +67,10 @@
             <input id="dl-name" type="text" maxlength="127" placeholder="Filename (optional)" aria-label="Filename">
             <button type="submit">Download</button>
           </form>
-          <div class="dl-meta" id="dl-meta">Contacting the download engine…</div>
+          </form>
+          <button type="button" class="primary-button" id="dl-scan">Scan directory</button>
+          <div class="dl-meta" id="dl-meta">Contacting the download engine&#8203;</div>
+          <div 
           <div class="dl-list" id="dl-list"></div>
         </div>
       </section>
@@ -154,7 +157,29 @@
         dot.style.background = 'var(--amber)';
       }
     }
-    // ---- Read-only internal / USB / extended-storage library ----
+    // ---- Scan downloads directory
+    const dlScanBtn = document.getElementById('dl-scan');
+    if (dlScanBtn) {
+      dlScanBtn.addEventListener('click', async () => {
+        try {
+          const response = await fetch('/api/downloads/scan', { method: 'POST' });
+          const data = await response.json();
+          const meta = document.getElementById('dl-meta');
+          if (data.scanned > 0) {
+            meta.textContent = 'Scanned ' + data.scanned + ' archive file' + (data.scanned !== 1 ? 's' : '') + ' from ' + data.root;
+          } else {
+            meta.textContent = 'No archive files found in ' + data.root;
+          }
+          // refresh the download list after a moment
+          setTimeout(refreshDownloads, 1500);
+        } catch (error) {
+          const meta = document.getElementById('dl-meta');
+          meta.textContent = 'Scan failed: ' + error.message;
+        }
+      });
+    }
+    // ---- Read-only intern
+al / USB / extended-storage library ----
     let libraryItems = [];
     let libraryStatus = null;
     async function loadLibrary() {
