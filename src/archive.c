@@ -704,8 +704,19 @@ int rnsf_archive_queue(const char *source, char *error, size_t error_size)
     slot->state = RNSF_ARCHIVE_QUEUED;
     snprintf(slot->source, sizeof(slot->source), "%s", source);
     if (!g_archive_worker_started) {
-        int thread_result = pthread_create(&g_archive_worker, NULL,
+        pthread_attr_t attributes;
+        int thread_result;
+        if (pthread_attr_init(&attributes) == 0) {
+            /* Match the scanner's bounded worker stack instead of reserving
+             * the platform's potentially large default thread stack. */
+            (void)pthread_attr_setstacksize(&attributes, 1024U * 1024U);
+            thread_result = pthread_create(&g_archive_worker, &attributes,
                                            archive_worker, NULL);
+            pthread_attr_destroy(&attributes);
+        } else {
+            thread_result = pthread_create(&g_archive_worker, NULL,
+                                           archive_worker, NULL);
+        }
         if (thread_result != 0) {
             memset(slot, 0, sizeof(*slot));
             pthread_mutex_unlock(&g_archive_lock);
