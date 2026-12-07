@@ -6,11 +6,12 @@ or HTML pages that you have saved manually in a browser.
 ## Import modes
 
 The offline importer below accepts URL lists and HTML pages saved manually in a
-browser. A separate live sitemap importer is available in
-[ROMSFUN_SCRAPER.md](ROMSFUN_SCRAPER.md). Live mode requires an explicit
-permission acknowledgement and an accessible robots.txt policy that allows
-its sitemap and page requests. Confirm the current terms for the exact domain
-before using it. It stops on HTTP 403/429 and never bypasses Cloudflare,
+browser. A separate live importer is available in
+[ROMSFUN_SCRAPER.md](ROMSFUN_SCRAPER.md). It reads the site's public WordPress
+REST API, which works even though the site's sitemaps are blocked. Live mode
+requires an explicit permission acknowledgement and an accessible robots.txt
+policy that allows the API requests. Confirm the current terms for the exact
+domain before using it. It stops on HTTP 403/429 and never bypasses Cloudflare,
 solves challenges, uses browser cookies, resolves file-host URLs or fetches
 files. If permission or robots access is unclear, use the offline mode.
 

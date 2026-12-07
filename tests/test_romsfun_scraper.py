@@ -1,5 +1,11 @@
+import json
 import unittest
-from tools.romsfun_scraper import parse_sitemap, extract_record, same_site_https
+from tools.romsfun_scraper import (
+    extract_record,
+    parse_rom_item,
+    parse_sitemap,
+    same_site_https,
+)
 
 
 class RomsFunScraperTests(unittest.TestCase):
@@ -34,6 +40,49 @@ class RomsFunScraperTests(unittest.TestCase):
         self.assertNotIn("url", record)
         self.assertNotIn("download_url", record)
         self.assertEqual(record["source_url"], "https://romsfun.com/sample-game/")
+
+    def test_api_record_maps_metadata_only(self):
+        item = {
+            "id": 1,
+            "date": "2026-12-02T15:47:39",
+            "slug": "sample-game",
+            "link": "https://romsfun.com/roms/playstation-2/sample-game.html",
+            "title": {"rendered": "Sample &#8211; Game"},
+            "content": {"rendered": "<p>Great game. <a href='https://mega.nz/file/x'>Download</a></p>"},
+            "featured_media": 42,
+            "console": [8],
+            "type": [7399],
+            "class_list": [
+                "post-1", "rom", "type-rom", "console-playstation-2",
+                "genre-role-playing-rpg", "dev-racjin", "pub-square-enix", "type-hack",
+            ],
+        }
+        record = parse_rom_item(
+            item,
+            covers={42: "https://romsfun.com/wp-content/uploads/sample.jpg"},
+            consoles={8: "PS2"},
+        )
+        self.assertEqual(record["title"], "Sample \u2013 Game")
+        self.assertEqual(record["platform"], "PS2")
+        self.assertEqual(record["genre"], "Role Playing RPG")
+        self.assertEqual(record["developer"], "Racjin")
+        self.assertEqual(record["publisher"], "Square Enix")
+        self.assertEqual(record["cover"], "https://romsfun.com/wp-content/uploads/sample.jpg")
+        self.assertEqual(record["edition"], "Hack")
+        self.assertFalse(record["ownership_verified"])
+        self.assertNotIn("url", record)
+        self.assertNotIn("download_url", record)
+        self.assertNotIn("mega.nz", json.dumps(record))
+        self.assertEqual(
+            record["source_url"],
+            "https://romsfun.com/roms/playstation-2/sample-game.html",
+        )
+
+    def test_api_record_rejects_foreign_and_untitled(self):
+        self.assertIsNone(parse_rom_item({"link": "https://example.org/x", "title": {"rendered": "X"}}))
+        self.assertIsNone(parse_rom_item({
+            "link": "https://romsfun.com/roms/ps2/x.html", "title": {"rendered": ""}
+        }))
 
 
 if __name__ == "__main__":

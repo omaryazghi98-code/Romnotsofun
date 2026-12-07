@@ -27,7 +27,8 @@ def normalize_source_url(value: str) -> str | None:
         return None
     clean = parsed._replace(scheme="https", netloc="romsfun.com", fragment="", query="")
     path = clean.path or "/"
-    if path != "/" and not path.endswith("/"):
+    last_segment = path.rstrip("/").rsplit("/", 1)[-1]
+    if path != "/" and not path.endswith("/") and "." not in last_segment:
         path += "/"
     return urlunparse(clean._replace(path=path))
 

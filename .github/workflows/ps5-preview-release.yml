@@ -69,7 +69,7 @@ jobs:
           python3 tools/host-smoke.py build/romnotsofun-host
           python3 tools/singleton-smoke.py build/romnotsofun-host
 
-      - name: Run metadata catalogue importer and sitemap parser tests
+      - name: Run metadata catalogue importer tests
         run: python3 -m unittest discover -s tests -p "test_*.py"
 
       - name: Download pinned PS5 Payload SDK
@@ -123,7 +123,7 @@ jobs:
           mbedTLS: v3.6.4
           Source commit: ${GITHUB_SHA}
           Host HTTP/HTTPS integration tests: passed
-          Catalogue importer/sitemap parser tests: passed
+          Catalogue importer tests: passed
           Read-only library scanner host tests: passed
           Single-instance update handover host test: passed
           Startup diagnostics: /data/RomNotSoFun/startup.log
@@ -170,7 +170,7 @@ jobs:
               '## RomNotSoFun ' + version,
               '',
               'Preview build from commit ' + context.sha + '.',
-              'Host HTTP/HTTPS tests, catalogue/sitemap parser tests, read-only scanner tests, single-instance handover tests, and PS5 cross-compilation passed in CI.',
+              'Host HTTP/HTTPS tests, catalogue importer tests, read-only scanner tests, single-instance handover tests, and PS5 cross-compilation passed in CI.',
               '',
               '### Updating from 0.3.x',
               '- The first 0.4.x payload cannot hand over from a 0.3.x build because 0.3.x has no /api/replace endpoint.',
@@ -182,20 +182,21 @@ jobs:
               '- PS5 ELF payload with the refreshed dark dashboard and RomsFun-pink accents.',
               '- Store cards for metadata-only catalogue entries; these show their source listing and do not invent download URLs.',
               '- Metadata catalogue builder (tools/catalogue_builder.py) for URL lists and browser-saved HTML pages.',
+              '- Live metadata scraper (tools/romsfun_scraper.py) backed by the site REST API, with console/type/search/date filters and a 2 MB-aware record cap.',
               '- Metadata catalogue sample and import documentation.',
               '- Read-only Library and Storage tabs for accessible internal data, USB, and extended-storage mount points.',
               '- Version and source commit shown in the dashboard header and /api/health.',
               '- Port-based single-instance enforcement that binds before storage setup, loopback-only graceful handover with a timeout-bounded probe, and a 20-second wait for a legacy instance (the waiting payload takes the port automatically when the old one is unloaded). Blocked while downloads are queued or running.',
               '- Persistent startup diagnostics at /data/RomNotSoFun/startup.log (with a /tmp fallback).',
               '- Console toast notifications for startup, the ready http://<lan-ip>:7070 address, a busy port, and a failed bind.',
-              '- Permission/robots-gated sitemap metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
+              '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue.',
               '',
               '### Not included / not verified',
               '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
               '- The first update from a pre-handover ELF still requires a full restart (or unloading the old payload); a new payload cannot stop an old one that has no handover endpoint.',
               '- PS5 physical-console launch, exact mount mapping, and firmware/runtime validation have not been performed.',
-              '- Live sitemap mode requires site permission and robots.txt approval; it stops on Cloudflare challenges or HTTP 403/429 and does not bypass them.',
+              '- Live API mode requires site permission and robots.txt approval; it stops on HTTP 403/429 and never bypasses challenges.',
               '',
               '### Network note',
               '- The dashboard has no authentication. Use only on a trusted private LAN and do not expose port 7070 publicly.',

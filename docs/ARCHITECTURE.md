@@ -123,13 +123,14 @@ are authorized to use. Cover images are loaded by the browser directly.
 ## Metadata catalogue import
 
 The offline Python builder accepts listing URL lists and browser-saved HTML.
-The optional live sitemap importer runs outside the PS5 payload, requires an
-explicit permission acknowledgement and a readable robots policy, uses a
-same-site HTTPS allowlist and slow bounded requests, and stops on HTTP 403/429.
-It extracts listing metadata only; it does not follow download buttons, resolve
-file hosts, use browser cookies, or bypass Cloudflare/challenges. It writes
-metadata-only entries with `ownership_verified: false` and `source_url`, never a
-file `url`. The PS5 payload itself does not crawl third-party sites.
+The optional live importer reads the site's public WordPress REST API and runs
+outside the PS5 payload. It requires an explicit permission acknowledgement and
+a readable robots policy, uses a same-site HTTPS allowlist and slow bounded
+requests, and stops on HTTP 403/429. It extracts listing metadata only; it does
+not follow download buttons, resolve file hosts, use browser cookies, or bypass
+Cloudflare/challenges. It writes metadata-only entries with
+`ownership_verified: false` and `source_url`, never a file `url`. The PS5
+payload itself does not crawl third-party sites.
 
 ## HTTP boundary
 

@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "tools/catalogue_builder.py"
+      - "tools/romsfun_scraper.py"
       - "tests/**"
       - ".github/workflows/catalogue-tests.yml"
   pull_request:
@@ -22,4 +23,4 @@ jobs:
         with:
           python-version: "3.11"
       - name: Run catalogue importer tests
-        run: python -m unittest discover -s tests -p "test_catalogue_builder.py"
+        run: python -m unittest discover -s tests -p "test_*.py"

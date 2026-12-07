@@ -41,7 +41,7 @@
 - [x] Scan progress and cooperative cancellation
 - [x] Build version/commit shown in the dashboard and health API
 - [x] Port-based single-instance enforcement, loopback-only graceful handover, legacy-instance wait window, and persistent startup diagnostics
-- [x] Permission/robots-gated metadata-only sitemap importer; stops on site blocks
+- [x] Permission/robots-gated metadata-only REST API importer with console/type/search filters; stops on site blocks
 - [ ] Validate scanning and update handover on physical PS5 firmware/loader combinations
 - [ ] Persistent scan index, checksums and per-title ownership confirmation
 

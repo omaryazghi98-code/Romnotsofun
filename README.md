@@ -46,30 +46,42 @@ download content you have the right to use.
 
 ## Build a metadata catalogue
 
-The offline importer accepts RomsFun listing URLs from a text file or HTML pages
-you saved manually in a browser. The optional live sitemap importer is
-permission-gated: it requires an explicit confirmation flag, an accessible
-`robots.txt` that allows the requests, an approved same-site HTTPS sitemap, and
-slow bounded requests. It stops on HTTP 403/429 and never solves challenges,
-uses cookies, resolves external download hosts, or fetches game files. Confirm
-the exact site's current terms before using live mode.
+Two importers are available:
+
+- `tools/romsfun_scraper.py` reads the site's public WordPress REST API and is
+  the recommended way to populate the Store. It supports console, type, search
+  and date filters.
+- `tools/catalogue_builder.py` works offline from a URL list or HTML pages you
+  saved in a browser.
+
+Live mode is permission-gated: it requires an explicit confirmation flag, an
+accessible `robots.txt` that allows the API requests, and slow bounded requests.
+It stops on HTTP 403/429 and never solves challenges, uses cookies, resolves
+external download hosts, or fetches game files. Confirm the site's current
+terms before using live mode.
 
 ```bash
+# Discover filters
+python3 tools/romsfun_scraper.py --list-consoles
+python3 tools/romsfun_scraper.py --list-types
+
+# Live: newest PS2 records, merged into catalog.json
+python3 tools/romsfun_scraper.py --confirm-site-permission --console ps2 --max-items 500 --output catalog.json
+
 # Offline: import listing URLs or browser-saved HTML
 python3 tools/catalogue_builder.py romsfun-links.txt --platform PS5 --region USA --output catalog.json
 python3 tools/catalogue_builder.py ./saved-romsfun-pages --platform PS5 --output catalog.json
-
-# Optional live sitemap mode; only after confirming permission and robots policy
-python3 tools/romsfun_scraper.py --confirm-site-permission --output catalog.json --max-pages 100 --delay 3
 ```
 
-The importer merges by canonical listing URL by default; use `--replace` to
-rebuild. Copy the resulting `catalog.json` to `/data/RomNotSoFun/catalog.json`
-on the PS5, then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md)
-for details and limitations. Imported entries are references only and begin
-with `ownership_verified: false`. The live sitemap importer is documented in
-[ROMSFUN_SCRAPER.md](docs/ROMSFUN_SCRAPER.md); storage scanning is documented in
-[STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md).
+Both importers merge by listing URL by default; use `--replace` to rebuild. The
+PS5 server rejects catalogues over 2 MB, so the live scraper stops adding older
+records at `--max-bytes` (default 1.9 MB) and reports how many it omitted. Copy
+the resulting `catalog.json` to `/data/RomNotSoFun/catalog.json` on the PS5,
+then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md) for
+details and limitations. Imported entries are references only and begin with
+`ownership_verified: false`; they never contain a download URL. The live
+importer is documented in [ROMSFUN_SCRAPER.md](docs/ROMSFUN_SCRAPER.md);
+storage scanning is documented in [STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md).
 
 ## Build on Linux / WSL
 
@@ -242,7 +254,7 @@ examples/
   catalog.metadata.sample.json  template for metadata-only references
 tools/
   catalogue_builder.py  offline metadata catalogue importer
-  romsfun_scraper.py    permission/robots-gated metadata-only sitemap importer
+  romsfun_scraper.py    permission/robots-gated metadata-only REST API importer
   embed_ui.py       embeds the UI into a C header
   host-smoke.py     host HTTP + HTTPS smoke test
 docs/

@@ -8,6 +8,12 @@ class CatalogueBuilderTests(unittest.TestCase):
         self.assertIsNone(normalize_source_url("https://example.com/game"))
         self.assertEqual(normalize_source_url("http://www.romsfun.com/game?id=1#top"), "https://romsfun.com/game/")
 
+    def test_normalize_keeps_html_extension(self):
+        self.assertEqual(
+            normalize_source_url("https://romsfun.com/roms/playstation-2/game.html"),
+            "https://romsfun.com/roms/playstation-2/game.html",
+        )
+
     def test_url_list_is_metadata_only(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "links.txt"
