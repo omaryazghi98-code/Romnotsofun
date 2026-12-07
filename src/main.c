@@ -30,6 +30,16 @@ int main(void)
     }
     rnsf_notify("RomNotSoFun: port 7070 is open");
 
+#ifdef RNSF_PS5
+    /*
+     * Temporary startup isolation build: the console log shows that rc.60
+     * stops immediately before entering http_server_serve(). Do not create
+     * either background worker here. If the dashboard remains reachable,
+     * re-enable these workers individually to identify the failing init.
+     */
+    rnsf_startup_log("diagnostic mode: downloads and archive workers skipped");
+    rnsf_startup_log("diagnostic mode: automatic storage scan skipped");
+#else
     if (rnsf_downloads_init() != 0) {
         rnsf_startup_log("warning: download storage unavailable; the dashboard will still run");
     } else {
@@ -51,6 +61,7 @@ int main(void)
      * scanner through /api/library/scan.
      */
     rnsf_startup_log("library scanner ready; initial scan deferred until requested");
+#endif
 
     rnsf_startup_log("entering the HTTP request loop");
     int result = http_server_serve(server, 7070);
