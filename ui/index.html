@@ -18,6 +18,11 @@
     .downloads-file-path{font-size:10px;color:var(--muted);overflow-wrap:anywhere;margin-top:3px}
     .downloads-file-meta{font-size:10px;color:#987d89;margin-top:3px}
     .downloads-file button{border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:6px 10px;font-size:11px;cursor:pointer}
+    .archive-job{border:1px solid var(--line);border-radius:11px;background:#0f141d;padding:12px 14px;display:grid;gap:7px}
+    .archive-job-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
+    .archive-job-source{font-size:12px;font-weight:700;overflow-wrap:anywhere}
+    .archive-job-detail{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+    .archive-job-error{font-size:11px;color:#e99292;overflow-wrap:anywhere}
     .downloads-toolbar{display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:12px}
     .downloads-toolbar input{min-width:0;background:#0f141d;border:1px solid var(--line);border-radius:10px;color:var(--text);padding:10px 12px;font:inherit;font-size:14px}
     .downloads-toolbar button{border:1px solid #74304b;background:#281622;color:#ff8eb1;font-weight:700;border-radius:10px;padding:10px 16px;cursor:pointer}
@@ -87,6 +92,11 @@
           </div>
           <div class="store-meta" id="downloads-files-meta">Existing files are indexed from the configured Downloads directory. Scanning is read-only.</div>
           <div class="downloads-files" id="downloads-files-list"></div>
+        </div>
+        <div class="section-head"><div><h2>Archive extraction</h2><span id="archive-engine-meta">Checking archive engine…</span></div></div>
+        <div class="panel">
+          <div class="store-meta">Extracts ZIP, RAR, 7-Zip and supported TAR/compressed archives in the background. Originals stay in Downloads. Unsafe paths and archive links are rejected.</div>
+          <div class="downloads-files" id="archive-jobs-list"></div>
         </div>
       </section>
       <section class="view" id="view-store">
@@ -176,6 +186,7 @@
     let libraryItems = [];
     let libraryStatus = null;
     let downloadsRoot = '';
+    let archiveJobData = { available: false, version: '', jobs: [] };
     async function loadLibrary() {
       try {
         const response = await fetch('/api/library', { cache: 'no-store' });
@@ -416,6 +427,7 @@
         const data = await response.json();
         downloadsRoot = String(data.root || '').replace(/\/+$/, '');
         renderDownloadsFiles();
+        loadArchiveJobs();
         const active = data.jobs.filter((job) => job.state === 'queued' || job.state === 'running').length;
         stat.textContent = active > 0 ? String(active) : String(data.jobs.length);
         statHint.textContent = active > 0 ? active + ' in progress' : (data.jobs.length > 0 ? data.jobs.length + ' total' : 'Runs on the console');
@@ -435,6 +447,81 @@
         dlCheck.textContent = 'Unavailable';
       }
     }
+    async function loadArchiveJobs() {
+      const meta = document.getElementById('archive-engine-meta');
+      const list = document.getElementById('archive-jobs-list');
+      if (!meta || !list) return;
+      try {
+        const response = await fetch('/api/archive/jobs', { cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        archiveJobData = await response.json();
+        meta.textContent = archiveJobData.available
+          ? 'Ready · ' + archiveJobData.version
+          : 'Archive engine unavailable in this payload';
+        renderArchiveJobs();
+      } catch (error) {
+        meta.textContent = 'Archive engine status unavailable';
+        list.replaceChildren();
+      }
+    }
+    function renderArchiveJobs() {
+      const list = document.getElementById('archive-jobs-list');
+      if (!list) return;
+      list.replaceChildren();
+      const jobs = Array.isArray(archiveJobData.jobs) ? archiveJobData.jobs : [];
+      if (!jobs.length) {
+        const empty = document.createElement('div');
+        empty.className = 'dl-empty';
+        empty.textContent = 'No extraction jobs yet.';
+        list.appendChild(empty);
+        return;
+      }
+      for (const job of jobs) {
+        const row = document.createElement('article');
+        row.className = 'archive-job';
+        const head = document.createElement('div');
+        head.className = 'archive-job-head';
+        const source = document.createElement('div');
+        source.className = 'archive-job-source';
+        source.textContent = job.source || ('Archive job #' + job.id);
+        const state = document.createElement('span');
+        state.className = 'dl-pill s-' + (job.state === 'done' ? 'done' : job.state === 'error' ? 'error' : job.state);
+        state.textContent = job.state;
+        head.append(source, state);
+        const detail = document.createElement('div');
+        detail.className = 'archive-job-detail';
+        detail.textContent = job.state === 'done'
+          ? 'Extracted to ' + job.destination + ' · ' + job.entries_done + ' entries · ' + fmtBytes(job.bytes_done)
+          : (job.current_path ? 'Processing ' + job.current_path + ' · ' : '') +
+            job.entries_done + ' entries · ' + fmtBytes(job.bytes_done);
+        row.append(head, detail);
+        if (job.error) {
+          const error = document.createElement('div');
+          error.className = 'archive-job-error';
+          error.textContent = job.error;
+          row.appendChild(error);
+        }
+        if (job.state === 'queued' || job.state === 'running') {
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.textContent = 'Cancel extraction';
+          cancel.addEventListener('click', async () => {
+            cancel.disabled = true;
+            try {
+              const response = await fetch('/api/archive/jobs/' + job.id + '/cancel', { method: 'POST' });
+              if (!response.ok) throw new Error('HTTP ' + response.status);
+              await loadArchiveJobs();
+            } catch (error) {
+              cancel.disabled = false;
+              alert('Could not cancel extraction: ' + (error.message || 'request failed'));
+            }
+          });
+          row.appendChild(cancel);
+        }
+        list.appendChild(row);
+      }
+    }
+
     function formatLocalBytes(value) {
       const bytes = Number(value) || 0;
       if (bytes < 1024) return bytes + ' B';
@@ -484,6 +571,32 @@
         detail.textContent = [String(item.format || 'file').toUpperCase(),
           formatLocalBytes(item.size_bytes), item.storage].filter(Boolean).join(' · ');
         identity.append(title, path, detail);
+        if (!item.is_directory &&
+            ['zip', 'rar', '7z', 'tar', 'gzip', 'xz', 'bzip2'].includes(String(item.format || '').toLowerCase())) {
+          const extract = document.createElement('button');
+          extract.type = 'button';
+          extract.textContent = 'Extract';
+          extract.addEventListener('click', async () => {
+            extract.disabled = true;
+            extract.textContent = 'Queueing…';
+            try {
+              const response = await fetch('/api/archive/extract', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: item.path })
+              });
+              const result = await response.json().catch(() => ({}));
+              if (!response.ok) throw new Error(result.error || ('HTTP ' + response.status));
+              extract.textContent = 'Queued';
+              await loadArchiveJobs();
+            } catch (error) {
+              extract.disabled = false;
+              extract.textContent = 'Extract';
+              alert(error.message || 'Could not queue extraction');
+            }
+          });
+          row.appendChild(extract);
+        }
         const copy = document.createElement('button');
         copy.type = 'button';
         copy.textContent = 'Copy path';
@@ -534,6 +647,7 @@
     }
     document.getElementById('downloads-files-scan').addEventListener('click', scanDownloadsFiles);
     document.getElementById('downloads-files-search').addEventListener('input', renderDownloadsFiles);
+    loadArchiveJobs();
 
     // ---- Shared: queue a download through the engine ----
     async function queueDownload(url, filename) {

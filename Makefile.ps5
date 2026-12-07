@@ -14,8 +14,8 @@ MBEDTLS_DIR := deps/mbedtls
 MBEDTLS_LIB := deps/mbedtls-ps5/libmbedtls.a
 AR ?= ar
 
-SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/singleton.c src/startup_log.c src/notify.c
-CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRNSF_PS5 -Isrc $(RNSF_BUILD_FLAGS)
+SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/archive.c src/singleton.c src/startup_log.c src/notify.c
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -DRNSF_PS5 -Isrc -I$(PS5_PAYLOAD_SDK)/target/user/homebrew/include $(RNSF_BUILD_FLAGS)
 LDLIBS_EXTRA :=
 
 ifneq ($(wildcard $(MBEDTLS_DIR)/library/*.c),)
@@ -26,6 +26,9 @@ LDLIBS_EXTRA += $(MBEDTLS_LIB) $(MBEDTLS_LIB)
 else
 $(warning mbedTLS sources not found in $(MBEDTLS_DIR); run 'make deps' from the repository root to enable HTTPS downloads)
 endif
+
+ARCHIVE_LIBDIR := $(PS5_PAYLOAD_SDK)/target/user/homebrew/lib
+ARCHIVE_LIBS := -L$(ARCHIVE_LIBDIR) -larchive -lzstd -llzma -lbz2 -lz
 
 .PHONY: all deploy clean mbedtls
 
@@ -44,9 +47,9 @@ $(MBEDTLS_LIB): $(wildcard $(MBEDTLS_DIR)/library/*.c)
 	@echo 'mbedTLS ready for PS5: $(MBEDTLS_LIB)'
 endif
 
-$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(MBEDTLS_DEP)
+$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/archive.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(MBEDTLS_DEP)
 	@mkdir -p build/ps5
-	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS_EXTRA)
+	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS_EXTRA) $(ARCHIVE_LIBS)
 
 deploy: $(ELF)
 	$(PS5_DEPLOY) -h $(PS5_HOST) -p $(PS5_PORT) $(ELF)

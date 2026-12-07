@@ -244,6 +244,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert health["status"] == "ok"
     assert health["version"] and isinstance(health["version"], str), health
     assert health["https"] is tls_capable
+    assert health["archive_engine"] is True, health
     assert health["build_commit"]
 
     # Read-only scanner sees the test volume, folder metadata and image formats.

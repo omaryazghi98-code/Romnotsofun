@@ -17,6 +17,8 @@ REQUIRED_IDS = {
     "downloads-files-list",
     "downloads-files-search",
     "downloads-files-scan",
+    "archive-engine-meta",
+    "archive-jobs-list",
 }
 
 

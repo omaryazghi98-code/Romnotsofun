@@ -1,5 +1,6 @@
 #include "http_server.h"
 #include "downloads.h"
+#include "archive.h"
 #include "library.h"
 #include "build_info.h"
 #include "notify.h"
@@ -336,9 +337,10 @@ static void handle_health(int client)
     sb_appendf(&sb,
                "{\"name\":\"%s\",\"version\":\"%s\",\"build_commit\":\"%s\","
                "\"status\":\"ok\",\"mode\":\"ps5-local-service\",\"https\":%s,"
-               "\"library_scanner\":true,\"single_instance_handover\":true}",
+               "\"library_scanner\":true,\"archive_engine\":%s,\"single_instance_handover\":true}",
                RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
-               rnsf_downloads_https_supported() ? "true" : "false");
+               rnsf_downloads_https_supported() ? "true" : "false",
+               rnsf_archive_available() ? "true" : "false");
     if (sb.overflow) {
         respond_text(client, 500, "Internal Server Error", "response too large\n");
         return;
@@ -512,6 +514,81 @@ static void handle_extract(int client, int id)
         return;
     }
     respond(client, 204, "No Content", "text/plain; charset=utf-8", NULL, 0);
+}
+
+static void handle_archive_jobs(int client)
+{
+    rnsf_archive_job jobs[RNSF_ARCHIVE_JOBS_MAX];
+    char buffer[16384];
+    string_builder sb;
+    size_t count = rnsf_archive_snapshot(jobs, RNSF_ARCHIVE_JOBS_MAX);
+
+    sb_init(&sb, buffer, sizeof(buffer));
+    sb_appendf(&sb, "{\"available\":%s,\"version\":",
+               rnsf_archive_available() ? "true" : "false");
+    sb_json_string(&sb, rnsf_archive_version());
+    sb_appendf(&sb, ",\"jobs\":[");
+    for (size_t i = 0; i < count; i++) {
+        if (i) sb_appendf(&sb, ",");
+        sb_appendf(&sb, "{\"id\":%d,\"state\":", jobs[i].id);
+        sb_json_string(&sb, rnsf_archive_state_name(jobs[i].state));
+        sb_appendf(&sb, ",\"source\":");
+        sb_json_string(&sb, jobs[i].source);
+        sb_appendf(&sb, ",\"destination\":");
+        sb_json_string(&sb, jobs[i].destination);
+        sb_appendf(&sb, ",\"current_path\":");
+        sb_json_string(&sb, jobs[i].current_path);
+        sb_appendf(&sb, ",\"error\":");
+        if (jobs[i].error[0]) sb_json_string(&sb, jobs[i].error);
+        else sb_appendf(&sb, "null");
+        sb_appendf(&sb, ",\"entries_done\":%u,\"bytes_done\":%llu}",
+                   jobs[i].entries_done, jobs[i].bytes_done);
+    }
+    sb_appendf(&sb, "]}");
+    if (sb.overflow) {
+        respond_text(client, 500, "Internal Server Error", "archive job response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+}
+
+static void handle_archive_extract(int client, const char *body)
+{
+    char path[RNSF_ARCHIVE_PATH_MAX];
+    char error[RNSF_ARCHIVE_ERROR_MAX];
+    int present = 0;
+    int id;
+
+    path[0] = '\0';
+    if (json_get_string(body, "path", path, sizeof(path), &present) != 0 ||
+        !present || !path[0]) {
+        respond_error(client, 400, "Bad Request", "a path field is required");
+        return;
+    }
+    id = rnsf_archive_queue(path, error, sizeof(error));
+    if (id < 0) {
+        respond_error(client, 400, "Bad Request", error);
+        return;
+    }
+    {
+        char buffer[128];
+        string_builder sb;
+        sb_init(&sb, buffer, sizeof(buffer));
+        sb_appendf(&sb, "{\"job_id\":%d,\"status\":\"queued\"}", id);
+        respond(client, 202, "Accepted", "application/json; charset=utf-8",
+                sb.data, sb.length);
+    }
+}
+
+static void handle_archive_cancel(int client, int id)
+{
+    if (rnsf_archive_cancel(id) != 0) {
+        respond_error(client, 404, "Not Found", "no such archive job");
+        return;
+    }
+    respond(client, 202, "Accepted", "application/json; charset=utf-8",
+            "{\"status\":\"cancellation_requested\"}",
+            strlen("{\"status\":\"cancellation_requested\"}"));
 }
 
 /* ------------------------------------------------------------------ */
@@ -779,10 +856,15 @@ static void handle_replace(int client)
         respond_error(client, 403, "Forbidden", "payload replacement is only accepted from loopback");
         return;
     }
-    if (rnsf_downloads_active_count() > 0) {
-        respond_error(client, 409, "Conflict",
-                      "downloads are active; finish or cancel them before updating");
-        return;
+    {
+        rnsf_library_status scan_status;
+        (void)rnsf_library_snapshot(NULL, 0, &scan_status);
+        if (rnsf_downloads_active_count() > 0 ||
+            rnsf_archive_active_count() > 0 || scan_status.running) {
+            respond_error(client, 409, "Conflict",
+                          "downloads, archive extraction, or storage scanning are active; finish or cancel them before updating");
+            return;
+        }
     }
     respond(client, 202, "Accepted", "application/json; charset=utf-8",
             body, sizeof(body) - 1);
@@ -1000,6 +1082,38 @@ static void serve_client(int client)
         }
         handle_catalog(client);
         return;
+    }
+
+    if (strcmp(path, "/api/archive/jobs") == 0) {
+        if (strcmp(method, "GET") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use GET to list archive jobs.\n");
+            return;
+        }
+        handle_archive_jobs(client);
+        return;
+    }
+
+    if (strcmp(path, "/api/archive/extract") == 0) {
+        if (strcmp(method, "POST") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use POST to queue archive extraction.\n");
+            return;
+        }
+        handle_archive_extract(client, body);
+        return;
+    }
+
+    {
+        int id = 0;
+        const char *suffix = NULL;
+        if (path_id(path, "/api/archive/jobs/", &id, &suffix) &&
+            strcmp(suffix, "/cancel") == 0) {
+            if (strcmp(method, "POST") != 0) {
+                respond_text(client, 405, "Method Not Allowed", "Use POST to cancel archive extraction.\n");
+                return;
+            }
+            handle_archive_cancel(client, id);
+            return;
+        }
     }
 
     if (strcmp(path, "/api/downloads") == 0) {

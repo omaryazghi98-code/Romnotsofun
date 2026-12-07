@@ -1,0 +1,5 @@
+Zstandard 1.5.6 (libzstd)
+
+The PacBrew v0.41.1 package metadata declares Zstandard dual-licensed under BSD-3-Clause or GPL-2.0-only. The unmodified static library is obtained from the upstream PacBrew bundle.
+
+Upstream license: https://github.com/facebook/zstd/blob/v1.5.6/LICENSE

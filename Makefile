@@ -17,9 +17,9 @@ DEPS_DIR ?= deps
 MBEDTLS_DIR := $(DEPS_DIR)/mbedtls
 MBEDTLS_LIB := $(MBEDTLS_DIR)/build/lib/libmbedtls.a
 
-SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/singleton.c src/startup_log.c src/notify.c
+SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/archive.c src/singleton.c src/startup_log.c src/notify.c
 HOST_CPPFLAGS := -Isrc $(RNSF_BUILD_FLAGS)
-HOST_LIBS := -pthread
+HOST_LIBS := -pthread -larchive
 
 ifneq ($(wildcard $(MBEDTLS_LIB)),)
 SOURCES += src/tls_mbedtls.c
@@ -75,7 +75,7 @@ host:
 	fi
 	@$(MAKE) $(HOST_ELF)
 
-$(HOST_ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/library.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(UI_HEADER)
+$(HOST_ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/library.h src/archive.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(UI_HEADER)
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_CPPFLAGS) $(SOURCES) -o $@ $(HOST_LIBS)
 	@if [ ! -f $(MBEDTLS_LIB) ]; then \

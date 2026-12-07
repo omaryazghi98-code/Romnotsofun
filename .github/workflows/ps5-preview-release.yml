@@ -59,7 +59,7 @@ jobs:
       - name: Install host build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl git make python3 unzip zip
+          sudo apt-get install -y build-essential cmake curl git make python3 unzip zip libarchive-dev
 
       - name: Validate dashboard markup and JavaScript
         run: python3 tools/ui-smoke.py ui/index.html
@@ -70,6 +70,7 @@ jobs:
         run: |
           make RNSF_VERSION="${RELEASE_VERSION}" RNSF_BUILD_COMMIT="${GITHUB_SHA}" host
           python3 tools/host-smoke.py build/romnotsofun-host
+          python3 tools/archive-smoke.py build/romnotsofun-host
           python3 tools/singleton-smoke.py build/romnotsofun-host
 
       - name: Run metadata catalogue importer tests
@@ -86,6 +87,28 @@ jobs:
           sudo unzip -q /tmp/ps5-payload-sdk.zip -d /opt
           test -x /opt/ps5-payload-sdk/bin/prospero-clang
           test -f /opt/ps5-payload-sdk/toolchain/prospero.mk
+
+      - name: Add pinned PacBrew static archive libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/v0.41.1/ps5-payload-dev.tar.gz \
+            --output /tmp/ps5-payload-dev.tar.gz
+          echo "e811bc2e4676c5bb7f80a8fe928d2985dce599996a5ca6b54da3e72699287887  /tmp/ps5-payload-dev.tar.gz" | sha256sum --check
+          bundle_root="opt/ps5-payload-sdk/target/user/homebrew"
+          tar -tzf /tmp/ps5-payload-dev.tar.gz > /tmp/pacbrew-files.txt
+          for file in include/archive.h include/archive_entry.h lib/libarchive.a lib/libz.a lib/libbz2.a lib/liblzma.a lib/libzstd.a; do
+            grep -Fx "${bundle_root}/${file}" /tmp/pacbrew-files.txt >/dev/null
+          done
+          tar -xzf /tmp/ps5-payload-dev.tar.gz -C / --wildcards \
+            "${bundle_root}/include/*" \
+            "${bundle_root}/lib/libarchive.a" \
+            "${bundle_root}/lib/libz.a" \
+            "${bundle_root}/lib/libbz2.a" \
+            "${bundle_root}/lib/liblzma.a" \
+            "${bundle_root}/lib/libzstd.a"
+          test -s /opt/ps5-payload-sdk/target/user/homebrew/lib/libarchive.a
 
       - name: Cross-compile PS5 payload with HTTPS support
         env:
@@ -107,16 +130,18 @@ jobs:
           mkdir -p "dist/staging/${package_dir}/docs" \
                    "dist/staging/${package_dir}/tools" \
                    "dist/staging/${package_dir}/examples" \
+                   "dist/staging/${package_dir}/LICENSES" \
                    dist/assets
 
           cp build/ps5/romnotsofun.elf "dist/staging/${package_dir}/"
-          cp README.md LICENSE "dist/staging/${package_dir}/"
+          cp README.md LICENSE THIRD-PARTY-NOTICES.md "dist/staging/${package_dir}/"
+          cp LICENSES/* "dist/staging/${package_dir}/LICENSES/"
           cp examples/catalog.sample.json examples/catalog.metadata.sample.json \
              "dist/staging/${package_dir}/examples/"
-          cp tools/catalogue_builder.py tools/romsfun_scraper.py "dist/staging/${package_dir}/tools/"
+          cp tools/catalogue_builder.py tools/romsfun_scraper.py tools/archive-smoke.py "dist/staging/${package_dir}/tools/"
           cp docs/ARCHITECTURE.md docs/CATALOGUE_IMPORT.md \
              docs/ROMSFUN_SCRAPER.md docs/STORAGE_SCANNING.md \
-             docs/DATA_MODEL.md docs/ROADMAP.md \
+             docs/ARCHIVE_ENGINE.md docs/DATA_MODEL.md docs/ROADMAP.md \
              "dist/staging/${package_dir}/docs/"
 
           cat > "dist/staging/${package_dir}/BUILD-INFO.txt" <<EOF
@@ -128,6 +153,7 @@ jobs:
           Host HTTP/HTTPS integration tests: passed
           Catalogue importer tests: passed
           Read-only library scanner host tests: passed
+          Archive extraction security tests: passed
           Dashboard markup and JavaScript syntax tests: passed
           Single-instance update handover host test: passed
           Startup diagnostics: /data/RomNotSoFun/startup.log
@@ -194,10 +220,14 @@ jobs:
               '- Persistent startup diagnostics at /data/RomNotSoFun/startup.log (with a /tmp fallback).',
               '- Console toast notifications for startup, the ready http://<lan-ip>:7070 address, a busy port, and a failed bind.',
               '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
-              '- Existing on-console HTTP/HTTPS download queue.',
+              '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
+              '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ and bzip2.',
+              '- Archive extraction rejects traversal paths, links and special files; uses exclusive file creation and staging directories; preserves original archives.',
+              '- Archive job progress, cancellation and bounded entry/expanded-size limits.'
               '',
               '### Not included / not verified',
               '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
+              '- Multi-volume and password-protected archives are not supported; PKG/FPKG installation and ISO/CHD mounting are not performed.',
               '- The first update from a pre-handover ELF still requires a full restart (or unloading the old payload); a new payload cannot stop an old one that has no handover endpoint.',
               '- PS5 physical-console launch, exact mount mapping, and firmware/runtime validation have not been performed.',
               '- Live API mode requires site permission and robots.txt approval; it stops on HTTP 403/429 and never bypasses challenges.',

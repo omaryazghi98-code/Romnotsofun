@@ -1,5 +1,6 @@
 #include "build_info.h"
 #include "downloads.h"
+#include "archive.h"
 #include "http_server.h"
 #include "library.h"
 #include "notify.h"
@@ -34,6 +35,12 @@ int main(void)
         rnsf_startup_log("warning: download storage unavailable; the dashboard will still run");
     } else {
         rnsf_startup_log("download root: %s", rnsf_downloads_root());
+    }
+
+    if (rnsf_archive_init() != 0) {
+        rnsf_startup_log("warning: archive worker could not start");
+    } else {
+        rnsf_startup_log("archive engine ready: %s", rnsf_archive_version());
     }
 
     rnsf_library_init();

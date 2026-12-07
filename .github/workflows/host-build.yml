@@ -9,11 +9,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install host dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential libarchive-dev
       - name: Validate dashboard markup and JavaScript
         run: python3 tools/ui-smoke.py ui/index.html
       - name: Build host dashboard server
         run: make host
       - name: Run HTTP smoke test
         run: python3 tools/host-smoke.py build/romnotsofun-host
+      - name: Run archive extraction security tests
+        run: python3 tools/archive-smoke.py build/romnotsofun-host
       - name: Run singleton/handover smoke test
         run: python3 tools/singleton-smoke.py build/romnotsofun-host

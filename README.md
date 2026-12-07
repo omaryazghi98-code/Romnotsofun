@@ -25,9 +25,10 @@ browser) and fetched files are written straight to console storage.
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
 - Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, prioritizes the configured Downloads folder, and indexes every regular file there (including unfamiliar extensions).
+- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ and bzip2, with a staging directory, cancellation, path traversal/link rejection and strict entry/expanded-size limits. Original archives are retained.
 - Port-based single-instance enforcement plus loopback-only payload handover. The payload binds port 7070 before any storage or scanner work, so a running process always has a reachable dashboard. If the port is busy it identifies the occupant with a timeout-bounded loopback probe; a newer ELF asks the running copy to exit cleanly, and the handover is refused while downloads are active. A 0.3.x build predates the endpoint, so the first 0.4.x update needs a full restart or a manual unload; the waiting payload takes the port as soon as the old one is gone. Startup diagnostics go to `/data/RomNotSoFun/startup.log`.
 - Build version and commit exposed through `/api/health` and displayed in the dashboard header.
-- A JSON API: health, storage volumes, library scan/list/cancel, download list/start/cancel/remove, and local payload replacement.
+- A JSON API: health, storage volumes, library scan/list/cancel, download list/start/cancel/remove, archive queue/progress/cancel, and local payload replacement.
 - A host build and a smoke test that exercises plain HTTP **and** HTTPS
   (strict verification failure, insecure mode, missing-CA behaviour, and a
   trusted-CA success case) before anything is tried on the console.
@@ -81,7 +82,7 @@ then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md) for
 details and limitations. Imported entries are references only and begin with
 `ownership_verified: false`; they never contain a download URL. The live
 importer is documented in [ROMSFUN_SCRAPER.md](docs/ROMSFUN_SCRAPER.md);
-storage scanning is documented in [STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md). The previous stored-only ZIP extractor has been disabled because it could not safely handle modern archives; a bounded, multi-format extraction engine is a separate development task.
+storage scanning is documented in [STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md), and extraction behavior and limits are described in [ARCHIVE_ENGINE.md](docs/ARCHIVE_ENGINE.md).
 
 ## Build on Linux / WSL
 
@@ -89,7 +90,7 @@ Install the basic host tools:
 
 ```bash
 sudo apt update
-sudo apt install build-essential make python3 curl git openssl
+sudo apt install build-essential make python3 curl git openssl libarchive-dev
 ```
 
 Build the host version and run it:
@@ -108,7 +109,10 @@ machine. Stop the process with `Ctrl+C`.
 ## Build for PS5
 
 Install a current [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
-release and set its location:
+release and overlay the pinned [PacBrew v0.41.1 ports bundle](https://github.com/ps5-payload-dev/pacbrew-repo/releases/tag/v0.41.1)
+to provide static libarchive, zlib, bzip2, liblzma and zstd libraries. The
+release workflow verifies the bundle SHA-256 and extracts only the required
+headers and static libraries. Then set the SDK location:
 
 ```bash
 export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
@@ -117,7 +121,8 @@ make ps5
 
 `make ps5` cross-compiles mbedTLS for the console first (same `make deps`
 sources, built with the SDK toolchain) and then links it into the payload, so
-HTTPS works on the console out of the box. The output is
+HTTPS works on the console out of the box. The archive engine links against
+the PacBrew static libraries. The output is
 `build/ps5/romnotsofun.elf`.
 
 With a compatible ELF loader already running on the console, deploy it using
@@ -148,8 +153,11 @@ firmware, or console keys.
 | `GET` | `/api/library` | current read-only scan status and indexed items |
 | `POST` | `/api/library/scan` | start a bounded library scan |
 | `POST` | `/api/library/cancel` | request scan cancellation |
-| `POST` | `/api/replace` | loopback-only graceful payload handover (blocked during active downloads) |
+| `POST` | `/api/replace` | loopback-only graceful payload handover (blocked during downloads, extraction or storage scans) |
 | `GET` | `/api/downloads` | download root, capability, job list |
+| `GET` | `/api/archive/jobs` | archive engine version and extraction jobs |
+| `POST` | `/api/archive/extract` | queue extraction: `{"path":"..."}` |
+| `POST` | `/api/archive/jobs/<id>/cancel` | cancel extraction |
 | `POST` | `/api/downloads` | start a download: `{"url":"...","filename":"..."}` |
 | `POST` | `/api/downloads/<id>/cancel` | cancel a queued/running job |
 | `DELETE` | `/api/downloads/<id>` | remove a finished job |
