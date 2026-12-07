@@ -1588,7 +1588,7 @@ static int unzip_file(const char *zip_path, const char *target_dir)
     unsigned char *data = (unsigned char *)malloc(zsize);
     if (!data) { fclose(zf); return -1; }
     fseek(zf, 0, SEEK_SET);
-    fread(data, 1, zsize, zf);
+    if (fread(data, 1, (size_t)zsize, zf) != (size_t)zsize) { free(data); fclose(zf); return -1; }
     fclose(zf);
 
     /* Verify ZIP signature at start */
@@ -1636,7 +1636,7 @@ static int unzip_file(const char *zip_path, const char *target_dir)
         char *base = fname;
         while (*base == '/') base++;
         /* target path */
-        char target[1024];
+        char target[2048];
         snprintf(target, sizeof(target), "%s/%s", target_dir, base);
 
         /* Determine if entry is a directory (filename ends with '/' or sizes are 0) */
@@ -1707,10 +1707,10 @@ static void rnsf_dl_check_archive(rnsf_dl_job *job)
 
     if (unzip_file(job->filename, target) == 0) {
         /* Update job filename to the extracted folder */
-        snprintf(job->filename, sizeof(job->filename), "%s", target);
+        snprintf(job->filename, sizeof(job->filename), "%.127s", target);
         /* Report in TLS note */
         snprintf(job->tls_note, sizeof(job->tls_note),
-                 "extracted ZIP to %s", target);
+                 "extracted ZIP to %.140s", target);
     }
     /* If extraction fails, keep original filename; tls_note stays empty */
 }
