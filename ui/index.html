@@ -67,6 +67,9 @@
             <input id="dl-name" type="text" maxlength="127" placeholder="Filename (optional)" aria-label="Filename">
             <button type="submit">Download</button>
           </form>
+          </form>
+          <button type="button" class="primary-button" id="dl-scan">Scan directory</button>
+          <div class="dl-meta" id="dl-meta">Contacting the download engine&#8203;</div>
           <div class="dl-meta" id="dl-meta">Contacting the download engine…</div>
           <div class="dl-list" id="dl-list"></div>
         </div>
@@ -153,6 +156,34 @@
         document.getElementById('app-version').textContent = 'Version unavailable';
         dot.style.background = 'var(--amber)';
       }
+    }
+    // ---- Scan downloads directory
+    const dlScanBtn = document.getElementById('dl-scan');
+    if (dlScanBtn) {
+      dlScanBtn.addEventListener('click', async () => {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 10000);
+          const response = await fetch('/api/downloads/scan', { method: 'POST', signal: controller.signal });
+          clearTimeout(timeoutId);
+          const data = await response.json();
+          const meta = document.getElementById('dl-meta');
+          if (meta) {
+            if (data && data.scanned !== undefined) {
+              meta.textContent = 'Scanned ' + (data.scanned > 0 ? data.scanned + ' archive file' : 'No archive files') + (data.root ? ' from ' + data.root : '');
+            } else {
+              meta.textContent = 'Scan result unavailable';
+            }
+          }
+          // refresh the download list after a moment
+          setTimeout(refreshDownloads, 1500);
+        } catch (error) {
+          const meta = document.getElementById('dl-meta');
+          if (meta) {
+            meta.textContent = 'Scan error';
+          }
+        }
+      });
     }
     // ---- Read-only internal / USB / extended-storage library ----
     let libraryItems = [];
