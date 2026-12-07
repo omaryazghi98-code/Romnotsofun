@@ -392,9 +392,9 @@
       const actions = document.createElement('div');
       actions.className = 'dl-actions';
       const lowerFilename = String(job.filename || '').toLowerCase();
-      const multiVolumeArchive = /\\.part\\d+\\.rar$/.test(lowerFilename) ||
-        /\\.7z\\.\\d{3}$/.test(lowerFilename) || /\\.r\\d{2}$/.test(lowerFilename);
-      const supportedArchive = /\\.(zip|rar|7z|tar|tar\\.gz|tgz|tar\\.xz|txz|tar\\.bz2|tbz|tbz2|tar\\.zst|tzst|gz|xz|bz2|zst)$/.test(lowerFilename);
+      const multiVolumeArchive = /\.part\d+\.rar$/.test(lowerFilename) ||
+        /\.7z\.\d{3}$/.test(lowerFilename) || /\.r\d{2}$/.test(lowerFilename);
+      const supportedArchive = /\.(zip|rar|7z|tar|tar\.gz|tgz|tar\.xz|txz|tar\.bz2|tbz|tbz2|tar\.zst|tzst|gz|xz|bz2|zst)$/.test(lowerFilename);
       const sourcePath = downloadsRoot + '/' + String(job.filename || '');
       const previousExtraction = (archiveJobData.jobs || []).find((item) => item.source === sourcePath);
       const extractionActive = previousExtraction &&
