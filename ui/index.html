@@ -391,6 +391,16 @@
 
       const actions = document.createElement('div');
       actions.className = 'dl-actions';
+      const lowerFilename = String(job.filename || '').toLowerCase();
+      const multiVolumeArchive = /\\.part\\d+\\.rar$/.test(lowerFilename) ||
+        /\\.7z\\.\\d{3}$/.test(lowerFilename) || /\\.r\\d{2}$/.test(lowerFilename);
+      const supportedArchive = /\\.(zip|rar|7z|tar|tar\\.gz|tgz|tar\\.xz|txz|tar\\.bz2|tbz|tbz2|tar\\.zst|tzst|gz|xz|bz2|zst)$/.test(lowerFilename);
+      const sourcePath = downloadsRoot + '/' + String(job.filename || '');
+      const previousExtraction = (archiveJobData.jobs || []).find((item) => item.source === sourcePath);
+      const extractionActive = previousExtraction &&
+        (previousExtraction.state === 'queued' || previousExtraction.state === 'running');
+      const extractionDone = previousExtraction && previousExtraction.state === 'done';
+
       if (job.state === 'queued' || job.state === 'running') {
         const cancel = document.createElement('button');
         cancel.type = 'button';
@@ -401,9 +411,33 @@
         });
         actions.appendChild(cancel);
       } else {
+        if (job.state === 'done' && supportedArchive && !multiVolumeArchive) {
+          const extract = document.createElement('button');
+          extract.type = 'button';
+          extract.textContent = extractionActive ? 'Extracting…' : extractionDone ? 'Extracted' : 'Extract';
+          extract.disabled = Boolean(extractionActive || extractionDone);
+          extract.addEventListener('click', async () => {
+            extract.disabled = true;
+            extract.textContent = 'Queueing…';
+            try {
+              const response = await fetch('/api/downloads/' + job.id + '/extract', { method: 'POST' });
+              const result = await response.json().catch(() => ({}));
+              if (!response.ok) throw new Error(result.error || ('HTTP ' + response.status));
+              extract.textContent = 'Queued';
+              await loadArchiveJobs();
+              await refreshDownloads();
+            } catch (error) {
+              extract.disabled = false;
+              extract.textContent = 'Extract';
+              alert(error.message || 'Could not queue extraction');
+            }
+          });
+          actions.appendChild(extract);
+        }
         const remove = document.createElement('button');
         remove.type = 'button';
         remove.textContent = 'Remove';
+        remove.disabled = Boolean(extractionActive);
         remove.addEventListener('click', async () => {
           await fetch('/api/downloads/' + job.id, { method: 'DELETE' }).catch(() => {});
           refreshDownloads();
