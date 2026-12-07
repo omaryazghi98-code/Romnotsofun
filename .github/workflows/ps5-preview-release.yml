@@ -164,6 +164,8 @@ jobs:
           Archive extraction security tests: passed
           Dashboard markup and JavaScript syntax tests: passed
           Single-instance update handover host test: passed
+          PS5 startup: dashboard-first; download worker restored
+          PS5 archive worker: deferred in recovery release; extraction unavailable
           Startup diagnostics: /data/RomNotSoFun/startup.log
           PS5 cross-compilation: passed
           PS5 hardware launch and volume mapping: not yet verified
@@ -217,6 +219,8 @@ jobs:
               '- If startup still fails, read /data/RomNotSoFun/startup.log on the console; it records every startup stage and the exact failure.',
               '',
               '### Included',
+              '- Recovery startup: the HTTP dashboard starts independently before download storage initialization; download operations are enabled when their worker initializes successfully.',
+              '- Read-only library and storage scans remain on-demand and do not block initial startup.',
               '- PS5 ELF payload with the refreshed dark dashboard and RomsFun-pink accents.',
               '- Store cards for metadata-only catalogue entries; these show their source listing and do not invent download URLs.',
               '- Metadata catalogue builder (tools/catalogue_builder.py) for URL lists and browser-saved HTML pages.',
@@ -229,15 +233,14 @@ jobs:
               '- Console toast notifications for startup, the ready http://<lan-ip>:7070 address, a busy port, and a failed bind.',
               '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
-              '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard.',
-              '- Archive extraction rejects traversal paths, links and special files; uses exclusive file creation and staging directories; preserves original archives.',
+              '- Archive extraction code and host security tests remain in the repository; the PS5 archive worker is intentionally deferred in this recovery release while its startup fault is isolated.',
               '- Archive job progress, cancellation and bounded entry/expanded-size limits.',
               '',
               '### Not included / not verified',
               '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
               '- Multi-volume and password-protected archives are not supported; PKG/FPKG installation and ISO/CHD mounting are not performed.',
               '- The first update from a pre-handover ELF still requires a full restart (or unloading the old payload); a new payload cannot stop an old one that has no handover endpoint.',
-              '- PS5 physical-console launch, exact mount mapping, and firmware/runtime validation have not been performed.',
+              '- PS5 physical-console launch, exact mount mapping, and firmware/runtime validation have not been performed; confirm dashboard and download-worker readiness on console before relying on this build.',
               '- Live API mode requires site permission and robots.txt approval; it stops on HTTP 403/429 and never bypasses challenges.',
               '',
               '### Network note',
