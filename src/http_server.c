@@ -383,28 +383,6 @@ static void handle_list(int client)
     respond_json(client, 200, "OK", sb.data);
     free(buffer);
 }
-static void handle_scan(int client)
-    (void)client;
-{
-    int count = rnsf_downloads_scan();
-    
-    char buffer[RESPONSE_JSON_CAPACITY];
-    string_builder sb;
-    sb_init(&sb, buffer, RESPONSE_JSON_CAPACITY);
-    
-    sb_appendf(&sb, "%d", count);
-    sb_appendf(&sb, ",
-{"root":"");
-    sb_json_string(&sb, rnsf_downloads_root());
-    sb_appendf(&sb, ""}");
-    
-    if (sb.overflow) {
-        respond_text(client, 500, "Internal Server Error", "response too large\n");
-    } else {
-        respond_json(client, 200, "OK", sb.data);
-    }
-}
-
 
 static void handle_start(int client, const char *body, size_t body_length)
 {
@@ -1031,16 +1009,7 @@ static void serve_client(int client)
         respond_text(client, 405, "Method Not Allowed",
                      "Use GET to list or POST to start a download.\n");
         return;
- 
-    if (strcmp(path, "/api/downloads/scan") == 0) {
-        if (strcmp(method, "POST") != 0) {
-            respond_text(client, 405, "Method Not Allowed",
-                         "Use POST to trigger directory scan.\n");
-            return;
-        }
-        handle_scan(client);
-        return;
-    }   }
+    }
 
     {
         int id = 0;
