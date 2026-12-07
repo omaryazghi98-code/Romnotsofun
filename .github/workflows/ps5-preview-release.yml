@@ -161,7 +161,7 @@ jobs:
           Host HTTP/HTTPS integration tests: passed
           Catalogue importer tests: passed
           Read-only library scanner host tests: passed
-          Archive extraction security tests: passed
+          Archive extraction security and lazy-worker tests: passed
           Dashboard markup and JavaScript syntax tests: passed
           Single-instance update handover host test: passed
           PS5 startup: dashboard-first; download worker restored
@@ -234,6 +234,7 @@ jobs:
               '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
               '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard; the worker starts lazily on the first extraction request, not during payload startup.',
+              '- Completed download cards now provide a direct Extract action; the same queue remains available for existing files in the Downloads inventory.',
               '- Archive extraction rejects traversal paths, links and special files; uses exclusive file creation and staging directories; preserves original archives.',
               '',
               '### Not included / not verified',
