@@ -1,4 +1,5 @@
 #include "singleton.h"
+#include "notify.h"
 #include "startup_log.h"
 
 #include <arpa/inet.h>
@@ -166,35 +167,42 @@ static int inspect_listener(unsigned short port)
         if (replace == 202) {
             rnsf_startup_log("the running RomNotSoFun accepted handover; waiting for it to release port %u",
                              (unsigned int)port);
+            rnsf_notify("RomNotSoFun: taking over from the previous version");
             return 1;
         }
         if (replace == 404) {
             rnsf_startup_log("the running RomNotSoFun predates safe handover; unload the old payload or fully restart the PS5 (waiting up to 20 seconds for port %u)",
                              (unsigned int)port);
+            rnsf_notify("RomNotSoFun: unload the old payload; waiting for port 7070");
             return 1;
         }
         if (replace == 409) {
             rnsf_startup_log("the running instance has active downloads; finish or cancel them, then send this ELF again");
+            rnsf_notify("RomNotSoFun: downloads are active in the old instance");
             return -1;
         }
         if (replace >= 0) {
             rnsf_startup_log("the running RomNotSoFun did not hand over (HTTP %d); refusing to start a duplicate",
                              replace);
+            rnsf_notify("RomNotSoFun: the old instance did not hand over (HTTP %d)", replace);
             return -1;
         }
         rnsf_startup_log("the running RomNotSoFun did not answer the handover request; waiting for port %u to disappear",
                          (unsigned int)port);
+        rnsf_notify("RomNotSoFun: port 7070 is not answering; waiting 20s");
         return 1;
     }
 
     if (status < 0) {
         rnsf_startup_log("the listener on port %u did not answer a health check; waiting for it to disappear",
                          (unsigned int)port);
+        rnsf_notify("RomNotSoFun: port 7070 is not answering; waiting 20s");
         return 1;
     }
 
     rnsf_startup_log("port %u is owned by another service (HTTP %d); refusing to start a duplicate",
                      (unsigned int)port, status);
+    rnsf_notify("RomNotSoFun: port 7070 is used by another service");
     return -1;
 }
 
@@ -214,6 +222,8 @@ int rnsf_singleton_bind(int fd, unsigned short port)
         if (bind_error != EADDRINUSE) {
             rnsf_startup_log("could not bind port %u: %s",
                              (unsigned int)port, strerror(bind_error));
+            rnsf_notify("RomNotSoFun: could not bind port %u (%s)",
+                        (unsigned int)port, strerror(bind_error));
             errno = bind_error;
             return -1;
         }
@@ -236,5 +246,6 @@ int rnsf_singleton_bind(int fd, unsigned short port)
 
     rnsf_startup_log("port %u did not become available; exiting without starting a duplicate",
                      (unsigned int)port);
+    rnsf_notify("RomNotSoFun: port 7070 stayed busy; startup stopped");
     return -1;
 }

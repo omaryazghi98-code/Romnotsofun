@@ -14,8 +14,8 @@ MBEDTLS_DIR := deps/mbedtls
 MBEDTLS_LIB := deps/mbedtls-ps5/libmbedtls.a
 AR ?= ar
 
-SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/singleton.c src/startup_log.c
-CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(RNSF_BUILD_FLAGS)
+SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/singleton.c src/startup_log.c src/notify.c
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -DRNSF_PS5 -Isrc $(RNSF_BUILD_FLAGS)
 LDLIBS_EXTRA :=
 
 ifneq ($(wildcard $(MBEDTLS_DIR)/library/*.c),)
@@ -44,7 +44,7 @@ $(MBEDTLS_LIB): $(wildcard $(MBEDTLS_DIR)/library/*.c)
 	@echo 'mbedTLS ready for PS5: $(MBEDTLS_LIB)'
 endif
 
-$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/singleton.h src/startup_log.h src/build_info.h $(MBEDTLS_DEP)
+$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(MBEDTLS_DEP)
 	@mkdir -p build/ps5
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS_EXTRA)
 

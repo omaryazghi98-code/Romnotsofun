@@ -229,6 +229,8 @@ src/
   singleton.h
   startup_log.c     persistent startup diagnostics (/data with /tmp fallback)
   startup_log.h
+  notify.c          PS5 toast notifications + LAN IPv4 discovery
+  notify.h
   build_info.h      compile-time version and source commit
   tls.h             optional TLS surface (stubbed out without mbedTLS)
   tls_mbedtls.c     mbedTLS backend
@@ -265,9 +267,12 @@ instance to disappear, then exits with an actionable message. You do not need
 to resend the new ELF after unloading the old one: the waiting payload takes
 the port as soon as it is free.
 
-Check the running version at `http://<console-ip>:7070/api/health`. Every
-startup stage is appended to `/data/RomNotSoFun/startup.log` (with `/tmp` as a
-fallback), so a launch that never binds the port leaves a trace.
+Check the running version at `http://<console-ip>:7070/api/health` (plain
+HTTP, not HTTPS). The payload also shows a console notification with the exact
+`http://<lan-ip>:7070` address once it is serving, and reports a failed bind or
+a busy port. Every startup stage is appended to
+`/data/RomNotSoFun/startup.log` (with `/tmp` as a fallback), so a launch that
+never binds the port leaves a trace.
 
 ## Network and data safety
 

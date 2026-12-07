@@ -2,6 +2,7 @@
 #include "downloads.h"
 #include "http_server.h"
 #include "library.h"
+#include "notify.h"
 #include "startup_log.h"
 
 #include <unistd.h>
@@ -13,6 +14,7 @@ int main(void)
                      RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
                      (long)getpid());
     rnsf_startup_log("startup log: %s", rnsf_startup_log_path());
+    rnsf_notify("RomNotSoFun %s starting", RNSF_VERSION);
 
     /*
      * Bind before touching storage or starting the scan thread. Once this
@@ -23,8 +25,10 @@ int main(void)
     int server = http_server_open(7070);
     if (server < 0) {
         rnsf_startup_log("startup aborted: port 7070 is unavailable");
+        rnsf_notify("RomNotSoFun failed to start; see /data/RomNotSoFun/startup.log");
         return 2;
     }
+    rnsf_notify("RomNotSoFun: port 7070 is open");
 
     if (rnsf_downloads_init() != 0) {
         rnsf_startup_log("warning: download storage unavailable; the dashboard will still run");

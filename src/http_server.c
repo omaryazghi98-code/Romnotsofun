@@ -2,6 +2,7 @@
 #include "downloads.h"
 #include "library.h"
 #include "build_info.h"
+#include "notify.h"
 #include "singleton.h"
 #include "startup_log.h"
 #include "web_ui.h"
@@ -1066,13 +1067,28 @@ int http_server_open(unsigned short port)
 
 int http_server_serve(int server, unsigned short port)
 {
+    char lan_ip[64];
+
     printf("RomNotSoFun v%s (%s) listening on port %u\n", RNSF_VERSION,
            RNSF_BUILD_COMMIT, (unsigned int)port);
     printf("HTTPS downloads: %s\n",
            rnsf_downloads_https_supported() ? "enabled" : "disabled (make deps)");
     printf("Download root: %s\n", rnsf_downloads_root());
-    printf("Open http://<PS5-LAN-IP>:%u from a device on the same network.\n",
-           (unsigned int)port);
+    if (rnsf_lan_ipv4(lan_ip, sizeof(lan_ip)) == 0) {
+        printf("Open http://%s:%u from a device on the same network.\n",
+               lan_ip, (unsigned int)port);
+        rnsf_startup_log("open http://%s:%u (plain HTTP, not HTTPS)",
+                         lan_ip, (unsigned int)port);
+        rnsf_notify("RomNotSoFun ready: http://%s:%u", lan_ip,
+                    (unsigned int)port);
+    } else {
+        printf("Open http://<PS5-LAN-IP>:%u from a device on the same network.\n",
+               (unsigned int)port);
+        rnsf_startup_log("HTTP server listening on port %u (LAN address unavailable)",
+                         (unsigned int)port);
+        rnsf_notify("RomNotSoFun ready on port %u (use http, not https)",
+                    (unsigned int)port);
+    }
     rnsf_startup_log("HTTP server listening on port %u", (unsigned int)port);
 
     for (;;) {
