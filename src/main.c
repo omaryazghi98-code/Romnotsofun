@@ -34,6 +34,7 @@ static void initialize_downloads(void)
     }
 }
 
+#ifndef RNSF_PS5
 static void initialize_archive(void)
 {
     rnsf_startup_log("initializing archive worker");
@@ -43,6 +44,7 @@ static void initialize_archive(void)
         rnsf_startup_log("archive engine ready: %s", rnsf_archive_version());
     }
 }
+#endif
 
 static void initialize_library(void)
 {
