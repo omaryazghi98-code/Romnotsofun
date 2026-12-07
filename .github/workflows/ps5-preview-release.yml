@@ -165,7 +165,7 @@ jobs:
           Dashboard markup and JavaScript syntax tests: passed
           Single-instance update handover host test: passed
           PS5 startup: dashboard-first; download worker restored
-          PS5 archive worker: deferred in recovery release; extraction unavailable
+          PS5 archive engine: enabled; worker starts on first extraction request
           Startup diagnostics: /data/RomNotSoFun/startup.log
           PS5 cross-compilation: passed
           PS5 hardware launch and volume mapping: not yet verified
@@ -219,7 +219,7 @@ jobs:
               '- If startup still fails, read /data/RomNotSoFun/startup.log on the console; it records every startup stage and the exact failure.',
               '',
               '### Included',
-              '- Recovery startup: the HTTP dashboard starts independently before download storage initialization; download operations are enabled when their worker initializes successfully.',
+              '- Dashboard-first startup: the HTTP service starts independently; the download worker initializes during startup and the archive worker starts only on the first extraction request.',
               '- Read-only library and storage scans remain on-demand and do not block initial startup.',
               '- PS5 ELF payload with the refreshed dark dashboard and RomsFun-pink accents.',
               '- Store cards for metadata-only catalogue entries; these show their source listing and do not invent download URLs.',
@@ -233,8 +233,8 @@ jobs:
               '- Console toast notifications for startup, the ready http://<lan-ip>:7070 address, a busy port, and a failed bind.',
               '- Permission/robots-gated REST API metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue with a local-file inventory that indexes all files in Downloads.',
-              '- Archive extraction code and host security tests remain in the repository; the PS5 archive worker is intentionally deferred in this recovery release while its startup fault is isolated.',
-              '- Archive worker startup and extraction are intentionally disabled on PS5 in this recovery release; the dashboard reports this explicitly.',
+              '- Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard; the worker starts lazily on the first extraction request, not during payload startup.',
+              '- Archive extraction rejects traversal paths, links and special files; uses exclusive file creation and staging directories; preserves original archives.',
               '',
               '### Not included / not verified',
               '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
