@@ -679,7 +679,7 @@ int rnsf_archive_queue(const char *source, char *error, size_t error_size)
             pthread_mutex_unlock(&g_archive_lock);
             snprintf(error, error_size, "could not start archive worker: %s",
                      strerror(thread_result));
-            return -1;
+            return -2;
         }
         g_archive_worker_started = 1;
     } else {
