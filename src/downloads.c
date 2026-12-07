@@ -1479,20 +1479,6 @@ int rnsf_downloads_start(const char *url, const char *filename,
     }
 }
 
-int rnsf_downloads_extract(int id)
-{
-    int found = 0;
-    pthread_mutex_lock(&g_lock);
-    for (int i = 0; i < RNSF_DOWNLOADS_MAX; i++) {
-        if (g_jobs[i].id == id && g_jobs[i].state != RNSF_DL_NONE) {
-            found = 1;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&g_lock);
-    return found ? -3 : -1;
-}
-
 int rnsf_downloads_cancel(int id)
 {
     int found = 0;
