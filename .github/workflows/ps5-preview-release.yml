@@ -101,13 +101,21 @@ jobs:
           for file in include/archive.h include/archive_entry.h lib/libarchive.a lib/libz.a lib/libbz2.a lib/liblzma.a lib/libzstd.a; do
             grep -Fx "${bundle_root}/${file}" /tmp/pacbrew-files.txt >/dev/null
           done
-          tar -xzf /tmp/ps5-payload-dev.tar.gz -C / --wildcards \
+          extract_root="$RUNNER_TEMP/pacbrew-overlay"
+          mkdir -p "$extract_root"
+          tar -xzf /tmp/ps5-payload-dev.tar.gz -C "$extract_root" --wildcards \
             "${bundle_root}/include/*" \
             "${bundle_root}/lib/libarchive.a" \
             "${bundle_root}/lib/libz.a" \
             "${bundle_root}/lib/libbz2.a" \
             "${bundle_root}/lib/liblzma.a" \
             "${bundle_root}/lib/libzstd.a"
+          sdk_homebrew="/opt/ps5-payload-sdk/target/user/homebrew"
+          sudo mkdir -p "$sdk_homebrew/include" "$sdk_homebrew/lib"
+          sudo cp -a "$extract_root/${bundle_root}/include/." "$sdk_homebrew/include/"
+          for lib in libarchive.a libz.a libbz2.a liblzma.a libzstd.a; do
+            sudo install -m 0644 "$extract_root/${bundle_root}/lib/$lib" "$sdk_homebrew/lib/$lib"
+          done
           test -s /opt/ps5-payload-sdk/target/user/homebrew/lib/libarchive.a
 
       - name: Cross-compile PS5 payload with HTTPS support
