@@ -76,8 +76,9 @@ int main(void)
     /*
      * Start accepting HTTP requests independently from storage initialization.
      * A slow or unavailable mount must not prevent the dashboard from coming
-     * online. Download readiness is exposed through /api/health and
-     * /api/downloads. Archive startup remains isolated in this recovery build.
+     * online. Download and archive readiness are exposed through /api/health.
+     * The archive engine is configured here, but its worker starts only when
+     * the first extraction is requested.
      */
     rnsf_http_thread_args args = { server, -1 };
     pthread_t http_thread;
