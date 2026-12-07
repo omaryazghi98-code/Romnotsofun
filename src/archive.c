@@ -1,5 +1,6 @@
 #include "rnsf_archive.h"
 #include "downloads.h"
+#include "startup_log.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -679,9 +680,12 @@ int rnsf_archive_queue(const char *source, char *error, size_t error_size)
             pthread_mutex_unlock(&g_archive_lock);
             snprintf(error, error_size, "could not start archive worker: %s",
                      strerror(thread_result));
+            rnsf_startup_log("archive worker could not start on first extraction: %s",
+                             strerror(thread_result));
             return -2;
         }
         g_archive_worker_started = 1;
+        rnsf_startup_log("archive worker started on first extraction request");
     } else {
         pthread_cond_signal(&g_archive_cond);
     }
