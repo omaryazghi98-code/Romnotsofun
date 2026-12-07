@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,7 +56,7 @@ static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static rnsf_dl_job g_jobs[RNSF_DOWNLOADS_MAX];
 static pthread_t g_worker;
 static int g_next_id = 1;
-static int g_ready = 0;
+static atomic_int atomic_store_explicit(&g_ready, 0, memory_order_release);
 static char g_root[512] = "downloads";
 
 const char *rnsf_dl_state_name(rnsf_dl_state state)
@@ -1377,19 +1378,24 @@ int rnsf_downloads_active_count(void)
     return active;
 }
 
+int rnsf_downloads_available(void)
+{
+    return atomic_load_explicit(&g_ready, memory_order_acquire);
+}
+
 int rnsf_downloads_init(void)
 {
     signal(SIGPIPE, SIG_IGN);
 
     if (choose_root(g_root, sizeof(g_root)) != 0) {
         snprintf(g_root, sizeof(g_root), "downloads");
-        g_ready = 0;
+        atomic_store_explicit(&g_ready, 0, memory_order_release);
         return -1;
     }
 
-    g_ready = 1;
+    atomic_store_explicit(&g_ready, 1, memory_order_release);
     if (pthread_create(&g_worker, NULL, worker_main, NULL) != 0) {
-        g_ready = 0;
+        atomic_store_explicit(&g_ready, 0, memory_order_release);
         return -1;
     }
     return 0;
@@ -1403,7 +1409,7 @@ int rnsf_downloads_start(const char *url, const char *filename,
     int slot_index = -1;
     int reuse_id = 0;
 
-    if (!g_ready) {
+    if (!rnsf_downloads_available()) {
         snprintf(err, err_size, "download storage is unavailable");
         return -1;
     }
