@@ -39,22 +39,22 @@ jobs:
         id: release
         shell: bash
         env:
-          REQUESTED_TAG: \${{ inputs.release_tag }}
+          REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          if [[ -n "\${REQUESTED_TAG}" ]]; then
-            tag="\${REQUESTED_TAG}"
+          if [[ -n "${REQUESTED_TAG}" ]]; then
+            tag="${REQUESTED_TAG}"
           else
-            tag="v0.3.1-rc.\${GITHUB_RUN_NUMBER}"
+            tag="v0.3.1-rc.${GITHUB_RUN_NUMBER}"
           fi
-          if [[ ! "\${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
+          if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
             echo "Release tag must look like vX.Y.Z-rc.N" >&2
             exit 1
           fi
-          version="\${tag#v}"
-          echo "tag=\${tag}" >> "\${GITHUB_OUTPUT}"
-          echo "version=\${version}" >> "\${GITHUB_OUTPUT}"
-          echo "Building \${tag} from \${GITHUB_SHA}"
+          version="${tag#v}"
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "Building ${tag} from ${GITHUB_SHA}"
 
       - name: Install host build tools
         run: |
@@ -87,35 +87,35 @@ jobs:
       - name: Inspect and package release files
         shell: bash
         env:
-          RELEASE_TAG: \${{ steps.release.outputs.tag }}
-          RELEASE_VERSION: \${{ steps.release.outputs.version }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           set -euo pipefail
           test -s build/ps5/romnotsofun.elf
           file build/ps5/romnotsofun.elf
           readelf -h build/ps5/romnotsofun.elf
 
-          package_dir="RomNotSoFun-\${RELEASE_VERSION}"
-          mkdir -p "dist/staging/\${package_dir}/docs" \
-                   "dist/staging/\${package_dir}/tools" \
-                   "dist/staging/\${package_dir}/examples" \
+          package_dir="RomNotSoFun-${RELEASE_VERSION}"
+          mkdir -p "dist/staging/${package_dir}/docs" \
+                   "dist/staging/${package_dir}/tools" \
+                   "dist/staging/${package_dir}/examples" \
                    dist/assets
 
-          cp build/ps5/romnotsofun.elf "dist/staging/\${package_dir}/"
-          cp README.md LICENSE "dist/staging/\${package_dir}/"
+          cp build/ps5/romnotsofun.elf "dist/staging/${package_dir}/"
+          cp README.md LICENSE "dist/staging/${package_dir}/"
           cp examples/catalog.sample.json examples/catalog.metadata.sample.json \
-             "dist/staging/\${package_dir}/examples/"
-          cp tools/catalogue_builder.py "dist/staging/\${package_dir}/tools/"
+             "dist/staging/${package_dir}/examples/"
+          cp tools/catalogue_builder.py "dist/staging/${package_dir}/tools/"
           cp docs/ARCHITECTURE.md docs/CATALOGUE_IMPORT.md \
              docs/DATA_MODEL.md docs/ROADMAP.md \
-             "dist/staging/\${package_dir}/docs/"
+             "dist/staging/${package_dir}/docs/"
 
-          cat > "dist/staging/\${package_dir}/BUILD-INFO.txt" <<EOF
-          RomNotSoFun \${RELEASE_VERSION}
+          cat > "dist/staging/${package_dir}/BUILD-INFO.txt" <<EOF
+          RomNotSoFun ${RELEASE_VERSION}
           Artifact: PS5 ELF payload
           PS5 Payload SDK: v0.50
           mbedTLS: v3.6.4
-          Source commit: \${GITHUB_SHA}
+          Source commit: ${GITHUB_SHA}
           Host HTTP/HTTPS integration tests: passed
           Catalogue importer tests: passed
           PS5 cross-compilation: passed
@@ -123,17 +123,17 @@ jobs:
           Library scanning: not included in this build
           EOF
 
-          cp build/ps5/romnotsofun.elf "dist/assets/RomNotSoFun-\${RELEASE_VERSION}-PS5.elf"
-          (cd dist/staging && zip -qr "../assets/RomNotSoFun-\${RELEASE_VERSION}-PS5.zip" "\${package_dir}")
+          cp build/ps5/romnotsofun.elf "dist/assets/RomNotSoFun-${RELEASE_VERSION}-PS5.elf"
+          (cd dist/staging && zip -qr "../assets/RomNotSoFun-${RELEASE_VERSION}-PS5.zip" "${package_dir}")
           (cd dist/assets && sha256sum \
-            "RomNotSoFun-\${RELEASE_VERSION}-PS5.elf" \
-            "RomNotSoFun-\${RELEASE_VERSION}-PS5.zip" > SHA256SUMS)
+            "RomNotSoFun-${RELEASE_VERSION}-PS5.elf" \
+            "RomNotSoFun-${RELEASE_VERSION}-PS5.zip" > SHA256SUMS)
           ls -lh dist/assets
 
       - name: Retain the build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RomNotSoFun-\${{ steps.release.outputs.version }}
+          name: RomNotSoFun-${{ steps.release.outputs.version }}
           path: dist/assets/*
           if-no-files-found: error
           retention-days: 30
@@ -141,8 +141,8 @@ jobs:
       - name: Publish GitHub prerelease
         uses: actions/github-script@v7
         env:
-          RELEASE_TAG: \${{ steps.release.outputs.tag }}
-          RELEASE_VERSION: \${{ steps.release.outputs.version }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         with:
           script: |
             const fs = require('fs');
