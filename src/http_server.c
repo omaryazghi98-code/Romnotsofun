@@ -1,6 +1,6 @@
 #include "http_server.h"
 #include "downloads.h"
-#include "archive.h"
+#include "rnsf_archive.h"
 #include "library.h"
 #include "build_info.h"
 #include "notify.h"

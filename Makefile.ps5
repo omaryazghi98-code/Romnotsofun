@@ -47,7 +47,7 @@ $(MBEDTLS_LIB): $(wildcard $(MBEDTLS_DIR)/library/*.c)
 	@echo 'mbedTLS ready for PS5: $(MBEDTLS_LIB)'
 endif
 
-$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/archive.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(MBEDTLS_DEP)
+$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/rnsf_archive.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(MBEDTLS_DEP)
 	@mkdir -p build/ps5
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS_EXTRA) $(ARCHIVE_LIBS)
 

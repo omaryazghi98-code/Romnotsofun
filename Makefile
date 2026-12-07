@@ -75,7 +75,7 @@ host:
 	fi
 	@$(MAKE) $(HOST_ELF)
 
-$(HOST_ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/library.h src/archive.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(UI_HEADER)
+$(HOST_ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/library.h src/rnsf_archive.h src/singleton.h src/startup_log.h src/notify.h src/build_info.h $(UI_HEADER)
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_CPPFLAGS) $(SOURCES) -o $@ $(HOST_LIBS)
 	@if [ ! -f $(MBEDTLS_LIB) ]; then \
