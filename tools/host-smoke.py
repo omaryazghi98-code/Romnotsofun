@@ -246,6 +246,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert health["downloads"] is True, health
     assert health["https"] is tls_capable
     assert health["archive_engine"] is True, health
+    assert health["archive_worker"] is False, health
     assert health["build_commit"]
 
     # Library scanning is on-demand so HTTP becomes available before storage traversal.
