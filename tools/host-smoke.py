@@ -171,7 +171,7 @@ class AppProcess:
     def __init__(self, env_extra: dict[str, str], download_dir: Path):
         env = dict(os.environ)
         env["RNSF_DOWNLOAD_DIR"] = str(download_dir)
-        env["RNSF_INSTANCE_LOCK_FILE"] = str(download_dir / "instance.lock")
+        env["RNSF_STARTUP_LOG"] = str(download_dir / "startup.log")
         env.update(env_extra)
         self.process = subprocess.Popen(
             [sys.argv[1] if len(sys.argv) > 1 else "build/romnotsofun-host"],

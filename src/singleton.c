@@ -1,21 +1,19 @@
 #include "singleton.h"
-#include "build_info.h"
+#include "startup_log.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
 #define RNSF_LOCAL_RESPONSE_CAPACITY 4096
-static int instance_lock_fd = -1;
+#define RNSF_LEGACY_WAIT_ATTEMPTS 40
 
 static int send_request(int fd, const char *request, size_t length)
 {
@@ -87,27 +85,6 @@ static int local_request(unsigned short port, const char *method,
     return status;
 }
 
-static int acquire_instance_lock(void)
-{
-    const char *path = getenv("RNSF_INSTANCE_LOCK_FILE");
-    if (!path || !path[0]) path = "/tmp/romnotsofun.instance.lock";
-
-    instance_lock_fd = open(path, O_CREAT | O_RDWR, 0600);
-    if (instance_lock_fd < 0) {
-        fprintf(stderr, "could not open instance lock %s: %s\n", path, strerror(errno));
-        return -1;
-    }
-    if (flock(instance_lock_fd, LOCK_EX | LOCK_NB) != 0) {
-        if (errno != EWOULDBLOCK && errno != EAGAIN) {
-            fprintf(stderr, "could not acquire instance lock: %s\n", strerror(errno));
-        }
-        close(instance_lock_fd);
-        instance_lock_fd = -1;
-        return -1;
-    }
-    return 0;
-}
-
 static int wait_for_port_release(unsigned short port)
 {
     struct timespec pause_time;
@@ -124,63 +101,94 @@ static int wait_for_port_release(unsigned short port)
     return -1;
 }
 
+static int wait_for_legacy_release(unsigned short port)
+{
+    struct timespec pause_time;
+    char response[RNSF_LOCAL_RESPONSE_CAPACITY];
+    pause_time.tv_sec = 0;
+    pause_time.tv_nsec = 500000000L;
+
+    /*
+     * A pre-handover build cannot ask its HTTP server to stop. Give the user a
+     * short window to unload that payload by hand; if it disappears we can bind
+     * the port without making them resend this ELF.
+     */
+    for (int attempt = 0; attempt < RNSF_LEGACY_WAIT_ATTEMPTS; attempt++) {
+        if (local_request(port, "GET", "/api/health",
+                          response, sizeof(response)) < 0) {
+            return 0;
+        }
+        (void)nanosleep(&pause_time, NULL);
+    }
+    return -1;
+}
+
 int rnsf_singleton_prepare(unsigned short port)
 {
     char response[RNSF_LOCAL_RESPONSE_CAPACITY];
-    int lock_owned = acquire_instance_lock() == 0;
     int status = local_request(port, "GET", "/api/health",
                                response, sizeof(response));
 
-    if (lock_owned) {
-        if (status < 0) return 0;
-        if (status != 200 || strstr(response, "\"name\":\"RomNotSoFun\"") == NULL) {
-            fprintf(stderr, "port %u is already occupied by another service; refusing to start a duplicate\n",
-                    (unsigned int)port);
-            close(instance_lock_fd);
-            instance_lock_fd = -1;
-            return -1;
-        }
+    if (status == 200 && strstr(response, "\"name\":\"RomNotSoFun\"") != NULL) {
+        rnsf_startup_log("an existing RomNotSoFun instance is answering on port %u; requesting handover",
+                         (unsigned int)port);
         status = local_request(port, "POST", "/api/replace",
                                response, sizeof(response));
-        if (status == 202 && wait_for_port_release(port) == 0) return 0;
-        if (status == 409) {
-            fprintf(stderr, "downloads are active in the existing instance; finish or cancel them before updating\n");
-        } else if (status == 404) {
-            fprintf(stderr, "the installed ELF predates safe update handover; unload the old RomNotSoFun payload once, then resend v%s\n",
-                    RNSF_VERSION);
-        } else {
-            fprintf(stderr, "existing RomNotSoFun instance did not hand over safely (HTTP %d)\n", status);
+
+        if (status == 202) {
+            if (wait_for_port_release(port) == 0) {
+                rnsf_startup_log("the previous instance released port %u", (unsigned int)port);
+                return 0;
+            }
+            rnsf_startup_log("the existing instance accepted handover but did not release port %u; refusing to start a duplicate",
+                             (unsigned int)port);
+            return -1;
         }
-        close(instance_lock_fd);
-        instance_lock_fd = -1;
+
+        if (status == 404) {
+            rnsf_startup_log("the running RomNotSoFun predates safe handover; waiting up to 20 seconds for it to be unloaded");
+            if (wait_for_legacy_release(port) == 0) {
+                rnsf_startup_log("the pre-handover instance is gone; continuing startup");
+                return 0;
+            }
+            rnsf_startup_log("the pre-handover instance is still running; fully restart the PS5 or unload the old payload, then send this ELF again");
+            return -1;
+        }
+
+        if (status == 409) {
+            rnsf_startup_log("downloads are active in the existing instance; finish or cancel them before updating");
+            return -1;
+        }
+
+        if (status < 0) {
+            /*
+             * Health answered but the handover request did not. The old
+             * process may have crashed while shutting down; wait for the
+             * listener to disappear instead of leaving the port dead.
+             */
+            rnsf_startup_log("the existing instance did not answer the handover request; waiting for port %u to be released",
+                             (unsigned int)port);
+            if (wait_for_port_release(port) == 0) {
+                rnsf_startup_log("port %u is free; continuing startup", (unsigned int)port);
+                return 0;
+            }
+            rnsf_startup_log("the existing instance still owns port %u; refusing to start a duplicate",
+                             (unsigned int)port);
+            return -1;
+        }
+
+        rnsf_startup_log("the existing RomNotSoFun instance did not hand over (HTTP %d); refusing to start a duplicate",
+                         status);
         return -1;
     }
 
-    /* Another new-version instance already owns the process lock. */
-    if (status != 200 || strstr(response, "\"name\":\"RomNotSoFun\"") == NULL) {
-        fprintf(stderr, "another RomNotSoFun process is starting or owns the instance lock; refusing to launch a duplicate\n");
+    if (status >= 0) {
+        rnsf_startup_log("port %u answered HTTP %d but is not a RomNotSoFun instance; refusing to start a duplicate",
+                         (unsigned int)port, status);
         return -1;
     }
-    status = local_request(port, "POST", "/api/replace",
-                           response, sizeof(response));
-    if (status == 409) {
-        fprintf(stderr, "downloads are active in the existing instance; finish or cancel them before updating\n");
-        return -1;
-    }
-    if (status == 404) {
-        fprintf(stderr, "the installed ELF predates safe update handover; unload the old RomNotSoFun payload once, then resend v%s\n",
-                RNSF_VERSION);
-        return -1;
-    }
-    if (status != 202 || wait_for_port_release(port) != 0) {
-        fprintf(stderr, "the running instance did not release port %u; no second server was started\n",
-                (unsigned int)port);
-        return -1;
-    }
-    for (int attempt = 0; attempt < 20; attempt++) {
-        if (acquire_instance_lock() == 0) return 0;
-        (void)nanosleep(&(struct timespec){.tv_sec = 0, .tv_nsec = 100000000L}, NULL);
-    }
-    fprintf(stderr, "the previous instance stopped but its lock was not released; refusing to start twice\n");
-    return -1;
+
+    rnsf_startup_log("no existing RomNotSoFun instance answered on port %u; continuing startup",
+                     (unsigned int)port);
+    return 0;
 }

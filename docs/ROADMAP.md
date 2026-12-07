@@ -40,7 +40,7 @@
 - [x] Searchable library and storage-capacity dashboard
 - [x] Scan progress and cooperative cancellation
 - [x] Build version/commit shown in the dashboard and health API
-- [x] Single-instance advisory lock and loopback-only graceful handover; refuses during active downloads
+- [x] Port-based single-instance enforcement, loopback-only graceful handover, legacy-instance wait window, and persistent startup diagnostics
 - [x] Permission/robots-gated metadata-only sitemap importer; stops on site blocks
 - [ ] Validate scanning and update handover on physical PS5 firmware/loader combinations
 - [ ] Persistent scan index, checksums and per-title ownership confirmation

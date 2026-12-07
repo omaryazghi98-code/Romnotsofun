@@ -2,6 +2,7 @@
 #include "downloads.h"
 #include "library.h"
 #include "build_info.h"
+#include "startup_log.h"
 #include "web_ui.h"
 
 #include <arpa/inet.h>
@@ -1025,6 +1026,9 @@ int http_server_run(unsigned short port)
 {
     int server = socket(AF_INET, SOCK_STREAM, 0);
     if (server < 0) {
+        int socket_error = errno;
+        rnsf_startup_log("could not create the HTTP socket: %s", strerror(socket_error));
+        errno = socket_error;
         perror("socket");
         return 1;
     }
@@ -1048,12 +1052,20 @@ int http_server_run(unsigned short port)
     address.sin_port = htons(port);
 
     if (bind(server, (struct sockaddr *)&address, sizeof(address)) < 0) {
+        int bind_error = errno;
+        rnsf_startup_log("could not bind 0.0.0.0:%u: %s",
+                         (unsigned int)port, strerror(bind_error));
+        errno = bind_error;
         perror("bind");
         close(server);
         return 1;
     }
 
     if (listen(server, 8) < 0) {
+        int listen_error = errno;
+        rnsf_startup_log("could not listen on port %u: %s",
+                         (unsigned int)port, strerror(listen_error));
+        errno = listen_error;
         perror("listen");
         close(server);
         return 1;
@@ -1066,6 +1078,7 @@ int http_server_run(unsigned short port)
     printf("Download root: %s\n", rnsf_downloads_root());
     printf("Open http://<PS5-LAN-IP>:%u from a device on the same network.\n",
            (unsigned int)port);
+    rnsf_startup_log("HTTP server listening on port %u", (unsigned int)port);
 
     for (;;) {
         int client = accept(server, NULL, NULL);

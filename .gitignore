@@ -1,5 +1,8 @@
 build/
 src/web_ui.h
+__pycache__/
+*.pyc
+startup.log
 *.elf
 *.o
 *.d

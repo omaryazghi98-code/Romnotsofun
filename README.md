@@ -25,7 +25,7 @@ browser) and fetched files are written straight to console storage.
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
 - Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, and indexes known container/archive extensions by filename.
-- A single-instance lock and loopback-only payload handover. A newer ELF asks the running copy to exit cleanly; the handover is refused while downloads are active. A pre-handover build must be unloaded once manually.
+- Port-based single-instance enforcement plus loopback-only payload handover. A newer ELF asks the running copy to exit cleanly; the handover is refused while downloads are active. A 0.3.x build predates the endpoint, so the first 0.4.x update needs a full restart or a manual unload. Startup diagnostics go to `/data/RomNotSoFun/startup.log`.
 - Build version and commit exposed through `/api/health` and displayed in the dashboard header.
 - A JSON API: health, storage volumes, library scan/list/cancel, download list/start/cancel/remove, and local payload replacement.
 - A host build and a smoke test that exercises plain HTTP **and** HTTPS
@@ -154,7 +154,7 @@ for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
 | `RNSF_CATALOG_FILE` | path to the Store's `catalog.json` (default: `<download root>/../catalog.json`, then `./catalog.json`) |
 | `RNSF_CA_BUNDLE` | PEM bundle used to verify HTTPS peers; `none` disables verification with an explicit note |
 | `RNSF_TLS_INSECURE` | set to `1` to skip certificate verification entirely (testing only) |
-| `RNSF_INSTANCE_LOCK_FILE` | optional instance-lock file path (host tests only; PS5 default is `/tmp/romnotsofun.instance.lock`) |
+| `RNSF_STARTUP_LOG` | override the startup-log path (default: `/data/RomNotSoFun/startup.log`, then `/tmp/romnotsofun-startup.log`; mainly useful for host tests) |
 | `RNSF_SCAN_ROOTS` | optional semicolon-separated scanner roots for host testing; not needed on PS5 |
 
 Without any CA bundle, HTTPS still connects but is recorded as unverified and
@@ -225,8 +225,10 @@ src/
   downloads.h
   library.c         bounded read-only internal/USB/extended storage scanner
   library.h
-  singleton.c       file lock + local API handover to prevent duplicate servers
+  singleton.c       port probe + local API handover to prevent duplicate servers
   singleton.h
+  startup_log.c     persistent startup diagnostics (/data with /tmp fallback)
+  startup_log.h
   build_info.h      compile-time version and source commit
   tls.h             optional TLS surface (stubbed out without mbedTLS)
   tls_mbedtls.c     mbedTLS backend
@@ -253,6 +255,18 @@ Makefile            host and PS5 build entry points
 Makefile.ps5        PS5 Payload SDK build
 ```
 
+## Updating from 0.3.x
+
+The first 0.4.x payload cannot take over from a 0.3.x build: 0.3.x has no
+`POST /api/replace` endpoint. Fully restart the PS5 (not Rest Mode) or unload
+the old payload before sending the new ELF. The new payload waits up to 20
+seconds for a legacy instance to disappear, then exits with an actionable
+message instead of failing silently.
+
+Check the running version at `http://<console-ip>:7070/api/health`. Every
+startup stage is appended to `/data/RomNotSoFun/startup.log` (with `/tmp` as a
+fallback), so a launch that never binds the port leaves a trace.
+
 ## Network and data safety
 
 The server binds to the console's network interfaces so another device on your
@@ -264,8 +278,9 @@ number of redirects, and never serves arbitrary files back out of storage.
 The scanner is read-only, depth-limited and excludes common system locations.
 It can only see paths exposed to the payload; it is not a complete inventory of
 protected PS5-installed titles. The service remains unauthenticated, so keep it
-on a trusted LAN. The first update from a pre-handover ELF must be unloaded
-manually; subsequent builds can hand over cleanly.
+on a trusted LAN. The first update from a pre-handover ELF requires a full
+restart or a manual unload; subsequent builds hand over cleanly. If a launch
+fails before the port opens, read `/data/RomNotSoFun/startup.log`.
 
 See [Architecture](docs/ARCHITECTURE.md), [Data model](docs/DATA_MODEL.md), and
 [Roadmap](docs/ROADMAP.md).
