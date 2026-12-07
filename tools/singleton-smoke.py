@@ -118,7 +118,7 @@ class FakeHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         if self.path == "/api/health":
-            if self.state.mode == "other":
+            if self.server.state.mode == "other":
                 self._send(200, '{"name":"SomeOtherService","status":"ok"}')
             else:
                 self._send(200, '{"name":"RomNotSoFun","version":"0.3.0","status":"ok"}')
@@ -126,7 +126,7 @@ class FakeHandler(BaseHTTPRequestHandler):
             self._send(404, '{"error":"not found"}')
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib naming
-        if self.path == "/api/replace" and self.state.mode == "handover":
+        if self.path == "/api/replace" and self.server.state.mode == "handover":
             self._send(202, '{"status":"restarting"}')
             threading.Thread(target=self._stop_server, daemon=True).start()
             return
