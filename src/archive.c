@@ -25,7 +25,8 @@ static pthread_mutex_t g_archive_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_archive_cond = PTHREAD_COND_INITIALIZER;
 static rnsf_archive_job g_archive_jobs[RNSF_ARCHIVE_JOBS_MAX];
 static pthread_t g_archive_worker;
-static int g_archive_started;
+static int g_archive_initialized;
+static int g_archive_worker_started;
 static int g_archive_next_id = 1;
 
 const char *rnsf_archive_state_name(rnsf_archive_state state)
@@ -42,7 +43,20 @@ const char *rnsf_archive_state_name(rnsf_archive_state state)
 
 int rnsf_archive_available(void)
 {
-    return g_archive_started;
+    int available;
+    pthread_mutex_lock(&g_archive_lock);
+    available = g_archive_initialized;
+    pthread_mutex_unlock(&g_archive_lock);
+    return available;
+}
+
+int rnsf_archive_worker_started(void)
+{
+    int started;
+    pthread_mutex_lock(&g_archive_lock);
+    started = g_archive_worker_started;
+    pthread_mutex_unlock(&g_archive_lock);
+    return started;
 }
 
 const char *rnsf_archive_version(void)
@@ -591,12 +605,16 @@ static void *archive_worker(void *unused)
     return NULL;
 }
 
+/*
+ * Mark the engine available without starting a background thread. On PS5 the
+ * worker is created only when the first extraction is requested, keeping
+ * archive startup out of the payload's critical startup path.
+ */
 int rnsf_archive_init(void)
 {
-    if (g_archive_started) return 0;
-    if (pthread_create(&g_archive_worker, NULL, archive_worker, NULL) != 0)
-        return -1;
-    g_archive_started = 1;
+    pthread_mutex_lock(&g_archive_lock);
+    g_archive_initialized = 1;
+    pthread_mutex_unlock(&g_archive_lock);
     return 0;
 }
 
@@ -618,7 +636,7 @@ int rnsf_archive_queue(const char *source, char *error, size_t error_size)
     rnsf_archive_job *slot = NULL;
     int oldest = 0;
 
-    if (!g_archive_started) {
+    if (!rnsf_archive_available()) {
         snprintf(error, error_size, "archive engine is not initialized");
         return -1;
     }
@@ -653,7 +671,20 @@ int rnsf_archive_queue(const char *source, char *error, size_t error_size)
     slot->id = g_archive_next_id++;
     slot->state = RNSF_ARCHIVE_QUEUED;
     snprintf(slot->source, sizeof(slot->source), "%s", source);
-    pthread_cond_signal(&g_archive_cond);
+    if (!g_archive_worker_started) {
+        int thread_result = pthread_create(&g_archive_worker, NULL,
+                                           archive_worker, NULL);
+        if (thread_result != 0) {
+            memset(slot, 0, sizeof(*slot));
+            pthread_mutex_unlock(&g_archive_lock);
+            snprintf(error, error_size, "could not start archive worker: %s",
+                     strerror(thread_result));
+            return -1;
+        }
+        g_archive_worker_started = 1;
+    } else {
+        pthread_cond_signal(&g_archive_cond);
+    }
     {
         int id = slot->id;
         pthread_mutex_unlock(&g_archive_lock);
