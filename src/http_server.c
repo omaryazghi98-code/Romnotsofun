@@ -562,6 +562,11 @@ static void handle_archive_extract(int client, const char *body)
     int id;
 
     path[0] = '\0';
+    if (!rnsf_archive_available()) {
+        respond_error(client, 503, "Service Unavailable",
+                      "archive extraction is disabled in this PS5 recovery build");
+        return;
+    }
     if (json_get_string(body, "path", path, sizeof(path), &present) != 0 ||
         !present || !path[0]) {
         respond_error(client, 400, "Bad Request", "a path field is required");
