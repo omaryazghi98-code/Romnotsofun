@@ -1,5 +1,6 @@
 import unittest
-from tools.romsfun_scraper import parse_sitemap, listing_record, same_site_https
+from tools.romsfun_scraper import parse_sitemap, extract_record, same_site_https
+
 
 class RomsFunScraperTests(unittest.TestCase):
     def test_sitemap_urlset(self):
@@ -26,7 +27,7 @@ class RomsFunScraperTests(unittest.TestCase):
         <meta name="description" content="Example game metadata">
         <script type="application/ld+json">{"@type":"VideoGame","datePublished":"2024-01-01","genre":"Action"}</script>
         </head></html>'''
-        record = listing_record("https://romsfun.com/sample-game/", html)
+        record = extract_record("https://romsfun.com/sample-game/", html)
         self.assertEqual(record["title"], "Sample Game")
         self.assertEqual(record["genre"], "Action")
         self.assertFalse(record["ownership_verified"])
