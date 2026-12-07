@@ -124,7 +124,7 @@ def main() -> int:
                 assert path.read_bytes() == content, f"original archive was modified: {path}"
 
             assert not list(root.glob(".rnsf-extract-*.tmp")), "failed extraction left staging data"
-            print("archive smoke: ZIP DEFLATE, TAR.GZ, path traversal and symlink rejection passed")
+            print("archive smoke: lazy worker, ZIP DEFLATE, TAR.GZ ./ normalization, traversal and symlink rejection passed")
             return 0
         finally:
             if process.poll() is None:
