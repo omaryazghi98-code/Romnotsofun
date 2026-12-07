@@ -35,6 +35,7 @@ int rnsf_archive_available(void);
 int rnsf_archive_worker_started(void);
 const char *rnsf_archive_version(void);
 int rnsf_archive_active_count(void);
+/* Returns a job id, -1 for invalid input, or -2 if the worker cannot start. */
 int rnsf_archive_queue(const char *source, char *error, size_t error_size);
 int rnsf_archive_cancel(int id);
 size_t rnsf_archive_snapshot(rnsf_archive_job *out, size_t capacity);
