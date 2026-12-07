@@ -395,6 +395,9 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     # Cancellation of a slow transfer, with conflict checks while active.
     slow = start_download(base, origin + "/slow")
     wait_for_job(slow["id"], {"running"}, timeout=5)
+    assert expect_error(
+        base + f"/api/downloads/{slow['id']}/extract", method="POST"
+    ) == 409
     assert expect_error(base + "/api/replace", method="POST") == 409
     assert expect_error(
         base + f"/api/downloads/{slow['id']}", method="DELETE"
