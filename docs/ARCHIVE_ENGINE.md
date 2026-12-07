@@ -8,7 +8,9 @@ The read-only scanner indexes every regular file below the configured Downloads 
 
 ## Archive support
 
-The extraction worker uses the statically linked libarchive library. It supports common ZIP (including DEFLATE), RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard formats when the corresponding filter is present in the linked library. Multi-volume archives are not assembled automatically; password-protected archives are not supported.
+The extraction engine uses the statically linked libarchive library. It supports common ZIP (including DEFLATE), RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard formats when the corresponding format and filter are present in the linked library. Multi-volume archives are not assembled automatically; password-protected archives are not supported.
+
+The engine is marked ready during normal payload startup, but it does not create its worker thread then. The single archive worker is created lazily when the first extraction is queued. Later requests are serialized through that worker. This keeps archive-thread creation out of the PS5 dashboard startup path. The /api/health endpoint reports archive_worker=false until the first extraction request, while /api/archive/jobs reports the same state as worker_started.
 
 Queue an extraction for an existing file inside Downloads:
 
