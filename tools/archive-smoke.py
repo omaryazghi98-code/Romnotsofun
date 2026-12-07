@@ -97,9 +97,13 @@ def main() -> int:
             _, engine = request_json(base + "/api/archive/jobs")
             assert engine["available"] is True, engine
             assert engine["version"], engine
+            assert engine["worker_started"] is False, engine
 
-            job = wait_job(base, queue(base, zip_path))
+            job_id = queue(base, zip_path)
+            job = wait_job(base, job_id)
             assert job["state"] == "done", job
+            _, engine = request_json(base + "/api/archive/jobs")
+            assert engine["worker_started"] is True, engine
             assert (root / "good_extracted" / "nested" / "rom.txt").read_text() == "zip extraction works"
 
             job = wait_job(base, queue(base, tar_path))
