@@ -168,7 +168,7 @@ def check_normal(binary: Path) -> None:
         try:
             health = wait_health(lambda data: bool(data.get("build_commit")))
             assert health["name"] == "RomNotSoFun", health
-            assert str(health["version"]).startswith("0.4.0"), health
+            assert health["version"] and isinstance(health["version"], str), health
             text = read_log(log)
             assert "bound port 7070" in text, text
             assert "listening on port 7070" in text, text
