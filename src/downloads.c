@@ -2,6 +2,7 @@
 #include "tls.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -9,6 +10,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1472,6 +1474,26 @@ int rnsf_downloads_start(const char *url, const char *filename,
     }
 }
 
+int rnsf_downloads_extract(int id)
+{
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < RNSF_DOWNLOADS_MAX; i++) {
+        if (g_jobs[i].id != id || g_jobs[i].state == RNSF_DL_NONE) {
+            pthread_mutex_unlock(&g_lock);
+            return -1;
+        }
+        if (g_jobs[i].state != RNSF_DL_DONE) {
+            pthread_mutex_unlock(&g_lock);
+            return -2;
+        }
+        rnsf_dl_check_archive(&g_jobs[i]);
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return -1;
+}
+
 int rnsf_downloads_cancel(int id)
 {
     int found = 0;
@@ -1577,31 +1599,31 @@ static int unzip_file(const char *zip_path, const char *target_dir)
         /* Local file header signature */
         if (memcmp(data + off, "PK\3\4", 4) != 0) break;
         /* version needed to extract (2 bytes) */
-        u16 ver = (u16)data[off + 4] | ((u16)data[off + 5] << 8);
+        uint16_t ver = (uint16_t)data[off + 4] | ((uint16_t)data[off + 5] << 8);
         /* general purpose bit flag (2 bytes) */
-        u16 flag = (u16)data[off + 6] | ((u16)data[off + 7] << 8);
+        uint16_t flag = (uint16_t)data[off + 6] | ((uint16_t)data[off + 7] << 8);
         /* compression method (2 bytes) */
-        u16 method = (u16)data[off + 8] | ((u16)data[off + 9] << 8);
+        uint16_t method = (uint16_t)data[off + 8] | ((uint16_t)data[off + 9] << 8);
         /* last mod file time (4 bytes) */
         /* last mod file date (4 bytes) */
         /* crc-32 (4 bytes) */
         /* compressed size (4 bytes) */
-        u32 comp_size = (u32)data[off + 18] | ((u32)data[off + 19] << 8) |
-                        ((u32)data[off + 20] << 16) | ((u32)data[off + 21] << 24);
+        uint32_t comp_size = (uint32_t)data[off + 18] | ((uint32_t)data[off + 19] << 8) |
+                        ((uint32_t)data[off + 20] << 16) | ((uint32_t)data[off + 21] << 24);
         /* uncompressed size (4 bytes) */
-        u32 uncomp_size = (u32)data[off + 22] | ((u32)data[off + 23] << 8) |
-                          ((u32)data[off + 24] << 16) | ((u32)data[off + 25] << 24);
+        uint32_t uncomp_size = (uint32_t)data[off + 22] | ((uint32_t)data[off + 23] << 8) |
+                          ((uint32_t)data[off + 24] << 16) | ((uint32_t)data[off + 25] << 24);
         /* filename length (2 bytes) */
-        u16 fn_len = (u16)data[off + 26] | ((u16)data[off + 27] << 8);
+        uint16_t fn_len = (uint16_t)data[off + 26] | ((uint16_t)data[off + 27] << 8);
         /* extra field length (2 bytes) */
-        u16 extra_len = (u16)data[off + 28] | ((u16)data[off + 29] << 8);
+        uint16_t extra_len = (uint16_t)data[off + 28] | ((uint16_t)data[off + 29] << 8);
         /* file comment length (2 bytes) */
-        u16 comment_len = (u16)data[off + 30] | ((u16)data[off + 31] << 8);
+        uint16_t comment_len = (uint16_t)data[off + 30] | ((uint16_t)data[off + 31] << 8);
         /* disk number start (2 bytes) */
         /* internal attributes (2 bytes) */
         /* external attributes (4 bytes) */
-        u32 attr = (u32)data[off + 42] | ((u32)data[off + 43] << 8) |
-                   ((u32)data[off + 44] << 16) | ((u32)data[off + 45] << 24);
+        uint32_t attr = (uint32_t)data[off + 42] | ((uint32_t)data[off + 43] << 8) |
+                   ((uint32_t)data[off + 44] << 16) | ((uint32_t)data[off + 45] << 24);
         /* offset of local file header relative to disk start */
         long header_off = (long)(data[off + 46] | (data[off + 47] << 8) |
                                  (data[off + 48] << 16) | (data[off + 49] << 24));
@@ -1669,7 +1691,17 @@ static void rnsf_dl_check_archive(rnsf_dl_job *job)
 
     /* Only handle .zip extension (case-insensitive) */
     char *ext = strrchr(job->filename, '.');
-    if (!ext || stricmp(ext, ".zip") != 0) return;
+    if (!ext) return;
+    {
+        size_t len = strlen(ext);
+        char lower[16];
+        if (len >= sizeof(lower)) return;
+        for (size_t i = 0; i < len; ++i) {
+            lower[i] = (char)tolower((unsigned char)ext[i]);
+        }
+        lower[len] = '\0';
+        if (strncmp(lower, ".zip", 4) != 0) return;
+    }
 
     /* Build target directory: remove .zip, append _extracted */
     char target[RNSF_MAX_PATH];

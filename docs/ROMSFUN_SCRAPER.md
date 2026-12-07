@@ -1,9 +1,9 @@
 # RomsFun metadata scraper
 
-`tools/romsfun_scraper.py` builds a metadata-only Store catalogue from
-RomsFun's public WordPress REST API (`/wp-json/wp/v2/rom`). It collects title,
-platform, genre, developer, publisher, cover image and the listing URL. It never
-stores a download URL and never follows a file host.
+`tools/romsfun_scraper.py` builds a Store catalogue from RomsFun's public
+WordPress REST API (`/wp-json/wp/v2/rom`). It collects title, platform, genre,
+developer, publisher, cover image, listing URL and — when run with
+`--extract-urls` — the first archive download URL found on the listing.
 
 Sitemaps on this site are blocked by Cloudflare (HTTP 403) even though
 `robots.txt` allows ordinary crawlers, so the old sitemap importer could not
@@ -18,7 +18,10 @@ current terms for the exact domain before running it. The importer:
 - reads `robots.txt` and refuses if the API is disallowed for its user-agent;
 - waits at least `--delay` seconds between requests (default 1.0, minimum 0.5);
 - stops on HTTP 403/429 instead of retrying, rotating identities or bypassing;
-- never uses browser cookies, solves CAPTCHAs or follows external download hosts.
+- never uses browser cookies, solves CAPTCHAs or bypasses Cloudflare challenges;
+- with `--extract-urls`, only follows same-site `/download/...` links and then
+  the first absolute file-host archive URL (`.zip`, `.iso`, `.rar`, `.7z`, `.tar`,
+  `.gz`, `.xz`, `.bz2`, `.chd`) found on the follow-up page.
 
 If the site does not permit automated extraction, use the offline importer in
 `tools/catalogue_builder.py` with pages or URLs you have permission to use.
@@ -56,10 +59,27 @@ Other useful options:
 | `--max-bytes N` | stop adding records at N bytes (default 1,900,000; `0` = unlimited) |
 | `--delay SECONDS` | minimum delay between requests (default 1.0) |
 | `--replace` | ignore the existing output file instead of merging into it |
+| `--extract-urls` | resolve the first archive download URL per listing and store it in the record `url` field; requires `--confirm-site-permission` |
 
 Records are fetched newest first, so a bounded scrape keeps the most recent
 additions. Without `--replace`, new records merge into an existing catalogue by
 listing URL and refresh their metadata.
+
+## Download URLs and archive extraction
+
+With `--extract-urls`, for each listing the scraper:
+
+1. fetches the listing page and takes the first same-site `/download/...` link;
+2. follows the `/download/<slug>-<id>/1` page and reads the first absolute
+   file-host archive URL (for example a `.zip`, `.7z`, `.rar` or `.chd` on
+   `sto.romsfast.com`, `cdn.psgamedl.com` or `sto2.romsforever.co`);
+3. stores that URL in the record's `url` field.
+
+The resulting catalogue carries `url` only for records where a download link
+was found; everything else keeps metadata-only entries. The PS5 payload then
+shows a **Download** button for those records and, after the download
+completes, offers **Extract** for `.zip` archives (and reports the detected
+type for `.rar`/`.7z`/`.iso` — extraction for those is not implemented yet).
 
 ## Output and the 2 MB cap
 
@@ -68,17 +88,17 @@ The PS5 server rejects catalogues larger than 2 MB. Most records are roughly
 `--max-bytes` (default 1.9 MB) and prints how many older records were omitted.
 If the final file still exceeds 2 MB, narrow the filters or lower `--max-items`.
 
-Records contain `source_url` and metadata only:
+Records contain `source_url` and metadata only unless `url` was extracted:
 
 - `title`, `platform`, `genre`, `developer`, `publisher`, `description`, `cover`
 - `source: "romsfun.com"` and `source_url`
 - `ownership_verified: false`
 - `notes` plus `edition` for hacks, fan translations, homebrew, repacks and so on
-- no `url` / `download_url` field
+- `url` (only with `--extract-urls`) when a direct archive link was resolved
 
-The Store renders these as reference cards with a **View listing** link. A
-Download button only appears when you separately add a direct file URL you are
-authorized to use.
+The Store renders these as reference cards with a **View listing** link and,
+when a `url` exists, a **Download** button. After a `.zip` download the console
+shows an **Extract** action that unpacks into a `<name>_extracted` subfolder.
 
 ## Install on the PS5
 

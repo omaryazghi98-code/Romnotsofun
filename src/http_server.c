@@ -493,6 +493,22 @@ static void handle_remove(int client, int id)
     respond(client, 204, "No Content", "text/plain; charset=utf-8", NULL, 0);
 }
 
+static void handle_extract(int client, int id)
+{
+    int result = rnsf_downloads_extract(id);
+
+    if (result == -1) {
+        respond_error(client, 404, "Not Found", "no such download");
+        return;
+    }
+    if (result == -2) {
+        respond_error(client, 409, "Conflict",
+                      "download is not ready for extraction");
+        return;
+    }
+    respond(client, 204, "No Content", "text/plain; charset=utf-8", NULL, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Store catalog                                                        */
 /* ------------------------------------------------------------------ */
