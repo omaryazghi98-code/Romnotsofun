@@ -8,14 +8,17 @@ HOST_ELF := build/romnotsofun-host
 UI_HEADER := src/web_ui.h
 PS5_HOST ?= ps5
 PS5_PORT ?= 9021
+RNSF_VERSION ?= 0.4.0-dev
+RNSF_BUILD_COMMIT ?= local
+RNSF_BUILD_FLAGS := -DRNSF_VERSION='"$(RNSF_VERSION)"' -DRNSF_BUILD_COMMIT='"$(RNSF_BUILD_COMMIT)"'
 
 MBEDTLS_TAG ?= v3.6.4
 DEPS_DIR ?= deps
 MBEDTLS_DIR := $(DEPS_DIR)/mbedtls
 MBEDTLS_LIB := $(MBEDTLS_DIR)/build/lib/libmbedtls.a
 
-SOURCES := src/main.c src/http_server.c src/downloads.c
-HOST_CPPFLAGS := -Isrc
+SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/singleton.c
+HOST_CPPFLAGS := -Isrc $(RNSF_BUILD_FLAGS)
 HOST_LIBS := -pthread
 
 ifneq ($(wildcard $(MBEDTLS_LIB)),)
@@ -72,7 +75,7 @@ host:
 	fi
 	@$(MAKE) $(HOST_ELF)
 
-$(HOST_ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h $(UI_HEADER)
+$(HOST_ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/library.h src/singleton.h src/build_info.h $(UI_HEADER)
 	@mkdir -p build
 	$(HOST_CC) $(HOST_CFLAGS) $(HOST_CPPFLAGS) $(SOURCES) -o $@ $(HOST_LIBS)
 	@if [ ! -f $(MBEDTLS_LIB) ]; then \

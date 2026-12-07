@@ -1360,6 +1360,20 @@ static int choose_root(char *out, size_t cap)
     return -1;
 }
 
+int rnsf_downloads_active_count(void)
+{
+    int active = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < RNSF_DOWNLOADS_MAX; i++) {
+        if (g_jobs[i].state == RNSF_DL_QUEUED ||
+            g_jobs[i].state == RNSF_DL_RUNNING) {
+            active++;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return active;
+}
+
 int rnsf_downloads_init(void)
 {
     signal(SIGPIPE, SIG_IGN);

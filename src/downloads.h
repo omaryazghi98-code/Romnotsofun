@@ -42,6 +42,9 @@ typedef struct {
  */
 int rnsf_downloads_init(void);
 
+/* Number of queued or running jobs; used to block unsafe payload handovers. */
+int rnsf_downloads_active_count(void);
+
 /* Root directory used for completed files. Always a valid string. */
 const char *rnsf_downloads_root(void);
 

@@ -1,5 +1,7 @@
 #include "http_server.h"
 #include "downloads.h"
+#include "library.h"
+#include "build_info.h"
 #include "web_ui.h"
 
 #include <arpa/inet.h>
@@ -17,12 +19,13 @@
 #define REQUEST_BODY_CAPACITY 4096
 #define RESPONSE_JSON_CAPACITY 65536
 #define RESPONSE_HEADER_CAPACITY 512
+#define LIBRARY_RESPONSE_CAPACITY (512 * 1024)
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
 
-static const char *const health_version = "0.3.0";
+static volatile int server_shutdown_requested = 0;
 
 #define CATALOG_MAX_BYTES (2 * 1024 * 1024)
 
@@ -328,9 +331,10 @@ static void handle_health(int client)
 
     sb_init(&sb, buffer, sizeof(buffer));
     sb_appendf(&sb,
-               "{\"name\":\"RomNotSoFun\",\"version\":\"%s\",\"status\":\"ok\","
-               "\"mode\":\"in-app-downloads\",\"https\":%s}",
-               health_version,
+               "{\"name\":\"%s\",\"version\":\"%s\",\"build_commit\":\"%s\","
+               "\"status\":\"ok\",\"mode\":\"ps5-local-service\",\"https\":%s,"
+               "\"library_scanner\":true,\"single_instance_handover\":true}",
+               RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
                rnsf_downloads_https_supported() ? "true" : "false");
     if (sb.overflow) {
         respond_text(client, 500, "Internal Server Error", "response too large\n");
@@ -600,6 +604,168 @@ static void handle_catalog(int client)
 }
 
 /* ------------------------------------------------------------------ */
+/* Read-only storage and library scanner                                */
+/* ------------------------------------------------------------------ */
+
+static void handle_storage(int client)
+{
+    rnsf_storage_volume *volumes;
+    char *buffer;
+    string_builder sb;
+    size_t count;
+
+    volumes = (rnsf_storage_volume *)calloc(RNSF_STORAGE_MAX_VOLUMES, sizeof(*volumes));
+    buffer = (char *)malloc(32768);
+    if (!volumes || !buffer) {
+        free(volumes);
+        free(buffer);
+        respond_text(client, 500, "Internal Server Error", "out of memory\n");
+        return;
+    }
+    count = rnsf_storage_snapshot(volumes, RNSF_STORAGE_MAX_VOLUMES);
+    sb_init(&sb, buffer, 32768);
+    sb_appendf(&sb, "{\"count\":%zu,\"volumes\":[", count);
+    for (size_t i = 0; i < count; i++) {
+        if (i) sb_appendf(&sb, ",");
+        sb_appendf(&sb, "{\"mount\":");
+        sb_json_string(&sb, volumes[i].mount);
+        sb_appendf(&sb, ",\"label\":");
+        sb_json_string(&sb, volumes[i].label);
+        sb_appendf(&sb, ",\"kind\":");
+        sb_json_string(&sb, volumes[i].kind);
+        sb_appendf(&sb, ",\"total_bytes\":%llu,\"available_bytes\":%llu,\"present\":%s}",
+                   (unsigned long long)volumes[i].total_bytes,
+                   (unsigned long long)volumes[i].available_bytes,
+                   volumes[i].present ? "true" : "false");
+    }
+    sb_appendf(&sb, "]}");
+    free(volumes);
+    if (sb.overflow) {
+        free(buffer);
+        respond_text(client, 500, "Internal Server Error", "storage response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+    free(buffer);
+}
+
+static void handle_library(int client)
+{
+    rnsf_library_item *items;
+    rnsf_library_status status;
+    char *buffer;
+    string_builder sb;
+    size_t count;
+
+    items = (rnsf_library_item *)calloc(RNSF_LIBRARY_MAX_ITEMS, sizeof(*items));
+    buffer = (char *)malloc(LIBRARY_RESPONSE_CAPACITY);
+    if (!items || !buffer) {
+        free(items);
+        free(buffer);
+        respond_text(client, 500, "Internal Server Error", "out of memory\n");
+        return;
+    }
+    count = rnsf_library_snapshot(items, RNSF_LIBRARY_MAX_ITEMS, &status);
+    sb_init(&sb, buffer, LIBRARY_RESPONSE_CAPACITY);
+    sb_appendf(&sb,
+               "{\"status\":{\"running\":%s,\"cancel_requested\":%s,"
+               "\"directories_scanned\":%lu,\"files_scanned\":%lu,"
+               "\"item_count\":%d,\"completed_at\":%lld,\"current_path\":",
+               status.running ? "true" : "false",
+               status.cancel_requested ? "true" : "false",
+               status.directories_scanned, status.files_scanned,
+               status.item_count, status.completed_at);
+    sb_json_string(&sb, status.current_path);
+    sb_appendf(&sb, ",\"error\":");
+    if (status.error[0]) sb_json_string(&sb, status.error);
+    else sb_appendf(&sb, "null");
+    sb_appendf(&sb, "},\"items\":[");
+    for (size_t i = 0; i < count; i++) {
+        if (i) sb_appendf(&sb, ",");
+        sb_appendf(&sb, "{\"id\":%d,\"title\":", items[i].id);
+        sb_json_string(&sb, items[i].title);
+        sb_appendf(&sb, ",\"title_id\":");
+        sb_json_string(&sb, items[i].title_id);
+        sb_appendf(&sb, ",\"format\":");
+        sb_json_string(&sb, items[i].format);
+        sb_appendf(&sb, ",\"storage\":");
+        sb_json_string(&sb, items[i].storage);
+        sb_appendf(&sb, ",\"path\":");
+        sb_json_string(&sb, items[i].path);
+        sb_appendf(&sb, ",\"size_bytes\":%llu,\"is_directory\":%s}",
+                   (unsigned long long)items[i].size_bytes,
+                   items[i].is_directory ? "true" : "false");
+    }
+    sb_appendf(&sb, "]}");
+    free(items);
+    if (sb.overflow) {
+        free(buffer);
+        respond_text(client, 500, "Internal Server Error", "library response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+    free(buffer);
+}
+
+static void handle_scan_start(int client)
+{
+    int result = rnsf_library_start_scan();
+    if (result == 1) {
+        respond_error(client, 409, "Conflict", "a library scan is already running");
+    } else if (result != 0) {
+        respond_error(client, 500, "Internal Server Error", "could not start library scan");
+    } else {
+        respond(client, 202, "Accepted", "application/json; charset=utf-8",
+                "{\"status\":\"started\"}", strlen("{\"status\":\"started\"}"));
+    }
+}
+
+static void handle_scan_cancel(int client)
+{
+    rnsf_library_status status;
+    (void)rnsf_library_snapshot(NULL, 0, &status);
+    if (!status.running) {
+        respond_error(client, 409, "Conflict", "no library scan is running");
+        return;
+    }
+    rnsf_library_cancel_scan();
+    respond(client, 202, "Accepted", "application/json; charset=utf-8",
+            "{\"status\":\"cancellation_requested\"}",
+            strlen("{\"status\":\"cancellation_requested\"}"));
+}
+
+/* Payload updates must be initiated from the PS5 itself via loopback. */
+static int request_is_loopback(int client)
+{
+    struct sockaddr_in peer;
+    socklen_t peer_length = sizeof(peer);
+    memset(&peer, 0, sizeof(peer));
+    if (getpeername(client, (struct sockaddr *)&peer, &peer_length) != 0 ||
+        peer.sin_family != AF_INET) {
+        return 0;
+    }
+    return ntohl(peer.sin_addr.s_addr) == INADDR_LOOPBACK;
+}
+
+static void handle_replace(int client)
+{
+    static const char body[] = "{\"status\":\"restarting\",\"message\":\"service is handing over to the new payload\"}";
+
+    if (!request_is_loopback(client)) {
+        respond_error(client, 403, "Forbidden", "payload replacement is only accepted from loopback");
+        return;
+    }
+    if (rnsf_downloads_active_count() > 0) {
+        respond_error(client, 409, "Conflict",
+                      "downloads are active; finish or cancel them before updating");
+        return;
+    }
+    respond(client, 202, "Accepted", "application/json; charset=utf-8",
+            body, sizeof(body) - 1);
+    server_shutdown_requested = 1;
+}
+
+/* ------------------------------------------------------------------ */
 /* Request dispatch                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -757,6 +923,51 @@ static void serve_client(int client)
         return;
     }
 
+    if (strcmp(path, "/api/replace") == 0) {
+        if (strcmp(method, "POST") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use POST to replace the running payload.\n");
+            return;
+        }
+        handle_replace(client);
+        return;
+    }
+
+    if (strcmp(path, "/api/storage") == 0) {
+        if (strcmp(method, "GET") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use GET to list storage volumes.\n");
+            return;
+        }
+        handle_storage(client);
+        return;
+    }
+
+    if (strcmp(path, "/api/library") == 0) {
+        if (strcmp(method, "GET") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use GET to list library items.\n");
+            return;
+        }
+        handle_library(client);
+        return;
+    }
+
+    if (strcmp(path, "/api/library/scan") == 0) {
+        if (strcmp(method, "POST") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use POST to start a library scan.\n");
+            return;
+        }
+        handle_scan_start(client);
+        return;
+    }
+
+    if (strcmp(path, "/api/library/cancel") == 0) {
+        if (strcmp(method, "POST") != 0) {
+            respond_text(client, 405, "Method Not Allowed", "Use POST to cancel a library scan.\n");
+            return;
+        }
+        handle_scan_cancel(client);
+        return;
+    }
+
     if (strcmp(path, "/api/catalog") == 0) {
         if (strcmp(method, "GET") != 0) {
             respond_text(client, 405, "Method Not Allowed",
@@ -848,8 +1059,8 @@ int http_server_run(unsigned short port)
         return 1;
     }
 
-    printf("RomNotSoFun %s listening on port %u\n", health_version,
-           (unsigned int)port);
+    printf("RomNotSoFun v%s (%s) listening on port %u\n", RNSF_VERSION,
+           RNSF_BUILD_COMMIT, (unsigned int)port);
     printf("HTTPS downloads: %s\n",
            rnsf_downloads_https_supported() ? "enabled" : "disabled (make deps)");
     printf("Download root: %s\n", rnsf_downloads_root());
@@ -881,5 +1092,9 @@ int http_server_run(unsigned short port)
         }
         serve_client(client);
         close(client);
+        if (server_shutdown_requested) {
+            close(server);
+            return 0;
+        }
     }
 }

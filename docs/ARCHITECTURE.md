@@ -8,12 +8,18 @@ PS5 ELF payload (or host binary)
         ├── GET  /                     embedded dashboard HTML
         ├── GET  /api/health           service/version/capability status
         ├── GET  /api/catalog          raw catalog.json for the Store tab
+        ├── GET  /api/storage          detected mounted volumes
+        ├── GET  /api/library          read-only index + scan status
+        ├── POST /api/library/scan     start bounded scan
+        ├── POST /api/library/cancel   cooperative cancellation
+        ├── POST /api/replace          loopback-only clean handover
         ├── GET  /api/downloads        job list + download root
         ├── POST /api/downloads        queue a new download
         ├── POST /api/downloads/<id>/cancel
         └── DELETE /api/downloads/<id> remove a finished job
               │
-              └── download engine (background pthread)
+              ├── download engine (background pthread)
+              └── library scanner (detached pthread, bounded depth/items/dirs)
                     ├── URL parse → DNS → connect (15 s timeout)
                     ├── optional TLS (mbedTLS) with verification policy
                     ├── HTTP/1.1 GET, bounded redirects, chunked or
@@ -51,6 +57,30 @@ console storage directly, so the console needs no PC or side server.
 - **Timeouts:** 15 s connect (non-blocking + poll), 15 s per read/write via
   `SO_RCVTIMEO`/`SO_SNDTIMEO`.
 
+## Single-instance and payload handover
+
+At startup, the payload acquires an advisory lock at `/tmp/romnotsofun.instance.lock`
+and checks the health endpoint on loopback. If a newer compatible instance is
+already running, it requests `POST /api/replace`. The server accepts that route
+only from `127.0.0.1` and refuses while a download is queued or active; after a
+202 response it closes the listener and exits, releasing the lock. The new
+payload waits for both the old listener and lock to disappear before binding
+port 7070. An unknown process on 7070 is never terminated. A legacy RomNotSoFun
+payload predating this endpoint returns 404, so that first upgrade requires a
+one-time manual unload; all subsequent builds use the handover.
+
+## Read-only storage and library scanner
+
+The scanner detects `/data`, `/mnt/usb0`–`/mnt/usb7`, and `/mnt/ext0`–`/mnt/ext1`
+when those paths are mounted and accessible. It walks the internal data volume
+and external volume roots with a four-directory depth limit, a 20,000-directory
+cap, and a 512-item cap. It never follows symlinks or crosses nested filesystems.
+Folder-game candidates require `sce_sys/param.json` and `eboot.bin`; title name
+and ID are read from the metadata file where present. Common containers and
+archives are listed by extension only. No image is mounted or modified. The
+results are an inventory of accessible files, not a claim to enumerate every
+protected installed PS5 title.
+
 ## Planned separation of concerns
 
 1. **Presentation:** browser UI, navigation, search, filters, and accessible status feedback.
@@ -84,12 +114,14 @@ are authorized to use. Cover images are loaded by the browser directly.
 
 ## Metadata catalogue import
 
-The Python catalogue builder is a separate offline tool. It accepts a text list
-of RomsFun listing URLs or HTML pages manually saved by the user, extracts
-canonical URL and available page metadata, and writes a versioned JSON file.
-It does not crawl RomsFun, request download pages, resolve file-hosting URLs,
-or bypass anti-bot controls. This keeps the PS5 payload free of a third-party
-scraper and keeps metadata import outside the console's request loop.
+The offline Python builder accepts listing URL lists and browser-saved HTML.
+The optional live sitemap importer runs outside the PS5 payload, requires an
+explicit permission acknowledgement and a readable robots policy, uses a
+same-site HTTPS allowlist and slow bounded requests, and stops on HTTP 403/429.
+It extracts listing metadata only; it does not follow download buttons, resolve
+file hosts, use browser cookies, or bypass Cloudflare/challenges. It writes
+metadata-only entries with `ownership_verified: false` and `source_url`, never a
+file `url`. The PS5 payload itself does not crawl third-party sites.
 
 ## HTTP boundary
 

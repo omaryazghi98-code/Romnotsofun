@@ -31,20 +31,34 @@
       <div class="side-note"><b>Local-first by design</b>Your catalogue and integrity records stay under your control. This build does not send library data to a cloud service.</div>
     </aside>
     <main>
-      <div class="topbar"><div><div class="eyebrow">Personal game preservation</div></div><div class="topbar-right"><span class="status-pill"><i class="dot" id="status-dot"></i><span id="service-status">Checking service</span></span><button class="icon-button" id="refresh">Refresh</button></div></div>
+      <div class="topbar"><div><div class="eyebrow">Personal game preservation</div></div><div class="topbar-right"><span class="version-pill" id="app-version">Version checking…</span><span class="status-pill"><i class="dot" id="status-dot"></i><span id="service-status">Checking service</span></span><button class="icon-button" id="refresh">Refresh</button></div></div>
       <section class="view active" id="view-dashboard">
         <div class="hero"><div class="eyebrow">Your collection, organised</div><h1>Keep your archive<br>in good shape.</h1><p>A simple control room for the games and backup files you already keep. Fetch files straight to the console, then add local indexing and integrity checks as the project grows.</p></div>
         <div class="stats">
-          <article class="stat"><div class="label">Indexed items</div><div class="value">—</div><div class="hint">Library scanner is next</div></article>
+          <article class="stat"><div class="label">Indexed items</div><div class="value" id="stat-library">—</div><div class="hint" id="stat-library-hint">Storage scan status</div></article>
           <article class="stat"><div class="label">Active downloads</div><div class="value" id="stat-dl">—</div><div class="hint" id="stat-dl-hint">Runs on the console</div></article>
-          <article class="stat"><div class="label">Storage volumes</div><div class="value">—</div><div class="hint">Volume detection is planned</div></article>
+          <article class="stat"><div class="label">Storage volumes</div><div class="value" id="stat-volumes">—</div><div class="hint">Internal SSD · USB · Extended</div></article>
         </div>
         <div class="section-head"><h2>Archive workspace</h2><span>Store catalog · v0.3.0</span></div>
         <div class="panel"><div class="empty"><div><div class="empty-mark">▦</div><h3>Your library starts here</h3><p>No files have been indexed. The next milestone adds user-selected local folders, title metadata, and a searchable library view. In the meantime the Downloads tab fetches files straight onto the console.</p></div></div></div>
         <div class="section-head"><h2>System checks</h2><span id="api-version">API status pending</span></div>
         <div class="split"><div class="panel"><div class="check-row"><span>Dashboard server</span><span id="server-check">Checking…</span></div><div class="check-row"><span>Download engine</span><span id="dl-check">Checking…</span></div><div class="check-row"><span>Library index</span><span>Not connected yet</span></div></div><div class="panel"><div class="eyebrow">Build note</div><p style="margin:8px 0 0;color:var(--muted);font-size:13px">In-app downloads are live: the console fetches URLs itself and writes them to its own storage. Library scanning, install and mount operations are not implemented yet.</p></div></div>
       </section>
-      <section class="view" id="view-library"><div class="hero"><div class="eyebrow">Collection</div><h1>Library</h1><p>The catalogue will list your locally stored game files, with platform, region, format, size, and checksum status.</p></div><div class="panel"><div class="empty"><div><div class="empty-mark">▤</div><h3>Indexing is not enabled yet</h3><p>Local folder selection and non-destructive scanning are scheduled for the next milestone.</p></div></div></div></section>
+      <section class="view" id="view-library">
+        <div class="hero"><div class="eyebrow">Local collection</div><h1>Library</h1><p>Read-only scan of accessible game folders and recognized archive/container files across the internal SSD, USB drives and extended storage.</p></div>
+        <div class="panel">
+          <div class="library-toolbar">
+            <button type="button" class="primary-button" id="library-scan">Scan storage</button>
+            <button type="button" class="icon-button" id="library-cancel" disabled>Cancel scan</button>
+            <input id="library-search" type="search" placeholder="Search title, title ID, path or drive…" aria-label="Search library">
+          </div>
+          <div class="store-meta" id="library-meta">Waiting for the first storage scan…</div>
+          <div class="scan-progress" id="library-progress" hidden></div>
+          <div class="library-grid" id="library-grid"></div>
+          <div class="dl-empty" id="library-empty">No supported game folders or archive files found yet.</div>
+          <p class="library-footnote">The scanner never installs, mounts, moves or deletes files. Container images are listed by filename; their contents are not mounted or modified.</p>
+        </div>
+      </section>
       <section class="view" id="view-downloads">
         <div class="hero"><div class="eyebrow">Fetches run on the console</div><h1>Downloads</h1><p>Paste a direct file URL and the console downloads it into its own storage — no PC and no side server required. Only download content you have the right to use.</p></div>
         <div class="panel">
@@ -94,7 +108,15 @@
           </div>
         </div>
       </section>
-      <section class="view" id="view-storage"><div class="hero"><div class="eyebrow">Volumes</div><h1>Storage</h1><p>Storage discovery will show attached drives and available space before any library operation is started.</p></div><div class="panel"><div class="empty"><div><div class="empty-mark">▱</div><h3>No storage adapter yet</h3><p>Drive detection and mount-point selection are not part of this foundation build.</p></div></div></div></section>
+      <section class="view" id="view-storage">
+        <div class="hero"><div class="eyebrow">Connected volumes</div><h1>Storage</h1><p>Detected storage mounts and available capacity. USB and extended-storage entries appear when the console exposes their mount points to the payload.</p></div>
+        <div class="panel">
+          <div class="section-head"><h2>Detected volumes</h2><button class="icon-button" type="button" id="storage-refresh">Refresh</button></div>
+          <div class="store-meta" id="storage-meta">Detecting storage…</div>
+          <div class="volume-grid" id="storage-grid"></div>
+          <p class="library-footnote">Expected locations: /data, /mnt/usb0–7, /mnt/ext0–1. Only mounted and accessible volumes are shown.</p>
+        </div>
+      </section>
       <div class="footer"><span>RomNotSoFun · local network dashboard</span><span>Service API: <code>/api/health</code> · <code>/api/catalog</code> · <code>/api/downloads</code></span></div>
     </main>
   </div>
@@ -105,6 +127,8 @@
       document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view.id === 'view-' + button.dataset.view));
       if (button.dataset.view === 'downloads') refreshDownloads();
       if (button.dataset.view === 'store') loadStore();
+      if (button.dataset.view === 'library') loadLibrary();
+      if (button.dataset.view === 'storage') loadStorage();
     }));
     async function refreshStatus() {
       const status = document.getElementById('service-status');
@@ -117,14 +141,165 @@
         status.textContent = 'Service online';
         check.textContent = 'Online';
         document.getElementById('api-version').textContent = 'API ' + data.version;
+        const versionLabel = document.getElementById('app-version');
+        versionLabel.textContent = 'RomNotSoFun v' + data.version +
+          (data.build_commit && data.build_commit !== 'local' ? ' · ' + String(data.build_commit).slice(0, 7) : '');
+        versionLabel.title = 'Running payload build ' + data.version + ' (' + (data.build_commit || 'local') + ')';
         dot.style.background = 'var(--green)';
       } catch (error) {
         status.textContent = 'Service unavailable';
         check.textContent = 'Unavailable';
         document.getElementById('api-version').textContent = 'API unreachable';
+        document.getElementById('app-version').textContent = 'Version unavailable';
         dot.style.background = 'var(--amber)';
       }
     }
+    // ---- Read-only internal / USB / extended-storage library ----
+    let libraryItems = [];
+    let libraryStatus = null;
+    async function loadLibrary() {
+      try {
+        const response = await fetch('/api/library', { cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        libraryItems = Array.isArray(data.items) ? data.items : [];
+        libraryStatus = data.status || {};
+        renderLibrary();
+        const volumes = await fetch('/api/storage', { cache: 'no-store' });
+        if (volumes.ok) {
+          const volumeData = await volumes.json();
+          document.getElementById('stat-volumes').textContent = volumeData.count ?? '—';
+        }
+      } catch (error) {
+        document.getElementById('library-meta').textContent = 'Library scanner unavailable in this payload build.';
+      }
+    }
+    function renderLibrary() {
+      const grid = document.getElementById('library-grid');
+      const empty = document.getElementById('library-empty');
+      const meta = document.getElementById('library-meta');
+      const progress = document.getElementById('library-progress');
+      const scanButton = document.getElementById('library-scan');
+      const cancelButton = document.getElementById('library-cancel');
+      const query = (document.getElementById('library-search').value || '').toLowerCase().trim();
+      const items = libraryItems.filter((item) => [
+        item.title, item.title_id, item.format, item.storage, item.path
+      ].some((value) => String(value || '').toLowerCase().includes(query)));
+      grid.replaceChildren(...items.map((item) => {
+        const card = document.createElement('article');
+        card.className = 'library-card';
+        const top = document.createElement('div');
+        top.className = 'library-card-top';
+        const glyph = document.createElement('div');
+        glyph.className = 'library-icon';
+        glyph.textContent = item.is_directory ? 'DIR' : String(item.format || '?').slice(0, 4).toUpperCase();
+        const text = document.createElement('div');
+        text.style.minWidth = '0';
+        const title = document.createElement('div');
+        title.className = 'library-title';
+        title.textContent = item.title || 'Unknown title';
+        const sub = document.createElement('div');
+        sub.className = 'library-sub';
+        sub.textContent = [item.title_id || 'No title ID', item.format, item.storage].filter(Boolean).join(' · ');
+        text.append(title, sub);
+        top.append(glyph, text);
+        const path = document.createElement('div');
+        path.className = 'library-path';
+        path.textContent = item.path || '';
+        card.append(top, path);
+        return card;
+      }));
+      const running = !!(libraryStatus && libraryStatus.running);
+      scanButton.disabled = running;
+      cancelButton.disabled = !running;
+      progress.hidden = !running;
+      progress.textContent = running
+        ? 'Scanning ' + (libraryStatus.directories_scanned || 0) + ' folders · ' +
+          (libraryStatus.files_scanned || 0) + ' files · ' + (libraryStatus.current_path || '')
+        : '';
+      meta.textContent = (libraryStatus ? libraryStatus.item_count : libraryItems.length) +
+        ' indexed item(s)' +
+        (libraryStatus ? ' · ' + libraryStatus.directories_scanned + ' folders checked' : '') +
+        (libraryStatus && libraryStatus.error ? ' · ' + libraryStatus.error : '');
+      empty.hidden = items.length > 0;
+      empty.textContent = query ? 'No matching items.' :
+        (running ? 'Scan is running; results will appear as it completes.' : 'No supported games or archive files found in accessible scan locations.');
+      document.getElementById('stat-library').textContent =
+        libraryStatus ? libraryStatus.item_count : libraryItems.length;
+      document.getElementById('stat-library-hint').textContent =
+        running ? 'Scan in progress' : 'Latest read-only scan';
+    }
+    async function startLibraryScan() {
+      const button = document.getElementById('library-scan');
+      button.disabled = true;
+      try {
+        const response = await fetch('/api/library/scan', { method: 'POST' });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok && response.status !== 409) alert(data.error || 'Could not start scan.');
+      } catch (error) {
+        alert('Could not reach the library scanner.');
+      }
+      await loadLibrary();
+    }
+    async function cancelLibraryScan() {
+      try {
+        await fetch('/api/library/cancel', { method: 'POST' });
+      } catch (error) {
+        alert('Could not reach the library scanner.');
+      }
+      await loadLibrary();
+    }
+
+    // ---- Connected storage volumes ----
+    async function loadStorage() {
+      try {
+        const response = await fetch('/api/storage', { cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        const volumes = Array.isArray(data.volumes) ? data.volumes : [];
+        document.getElementById('storage-meta').textContent =
+          volumes.length + ' accessible volume(s) detected.';
+        document.getElementById('stat-volumes').textContent = volumes.length;
+        const grid = document.getElementById('storage-grid');
+        grid.replaceChildren(...volumes.map((volume) => {
+          const card = document.createElement('article');
+          card.className = 'volume-card';
+          const head = document.createElement('div');
+          head.className = 'volume-head';
+          const label = document.createElement('strong');
+          label.textContent = volume.label || volume.mount;
+          const kind = document.createElement('span');
+          kind.className = 'volume-kind';
+          kind.textContent = volume.kind || 'storage';
+          head.append(label, kind);
+          const mount = document.createElement('div');
+          mount.className = 'volume-path';
+          mount.textContent = volume.mount || '';
+          const stats = document.createElement('div');
+          stats.className = 'volume-stats';
+          const used = Math.max(0, Number(volume.total_bytes || 0) - Number(volume.available_bytes || 0));
+          const total = Number(volume.total_bytes || 0);
+          stats.append(
+            Object.assign(document.createElement('span'), { textContent: total > 0 ? fmtBytes(used) + ' used' : 'Capacity unavailable' }),
+            Object.assign(document.createElement('span'), { textContent: total > 0 ? fmtBytes(total) + ' total' : '' })
+          );
+          const bar = document.createElement('div');
+          bar.className = 'capacity-bar';
+          const fill = document.createElement('i');
+          fill.style.width = total > 0 ? Math.min(100, Math.round(used * 100 / total)) + '%' : '0%';
+          bar.appendChild(fill);
+          card.append(head, mount, stats, bar);
+          return card;
+        }));
+      } catch (error) {
+        document.getElementById('storage-meta').textContent = 'Storage discovery unavailable.';
+      }
+    }
+    document.getElementById('library-scan').addEventListener('click', startLibraryScan);
+    document.getElementById('library-cancel').addEventListener('click', cancelLibraryScan);
+    document.getElementById('library-search').addEventListener('input', renderLibrary);
+    document.getElementById('storage-refresh').addEventListener('click', loadStorage);
+
     function fmtBytes(value) {
       if (value === null || value === undefined || value < 0) return 'unknown size';
       const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -433,7 +608,14 @@
     document.getElementById('refresh').addEventListener('click', () => { refreshStatus(); refreshDownloads(); });
     refreshStatus();
     refreshDownloads();
-    setInterval(() => { refreshStatus(); refreshDownloads(); }, 1000);
+    loadLibrary();
+    loadStorage();
+    setInterval(() => {
+      refreshStatus();
+      refreshDownloads();
+      if (document.getElementById('view-library').classList.contains('active')) loadLibrary();
+      if (document.getElementById('view-storage').classList.contains('active')) loadStorage();
+    }, 2500);
   </script>
 </body>
 </html>

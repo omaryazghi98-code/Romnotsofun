@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional release tag (for example v0.3.1-rc.3); leave blank to use the run number"
+        description: "Optional release tag (for example v0.4.0-rc.4); leave blank to use the run number"
         required: false
         type: string
 
@@ -45,7 +45,7 @@ jobs:
           if [[ -n "${REQUESTED_TAG}" ]]; then
             tag="${REQUESTED_TAG}"
           else
-            tag="v0.3.1-rc.${GITHUB_RUN_NUMBER}"
+            tag="v0.4.0-rc.${GITHUB_RUN_NUMBER}"
           fi
           if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
             echo "Release tag must look like vX.Y.Z-rc.N" >&2
@@ -62,12 +62,14 @@ jobs:
           sudo apt-get install -y build-essential curl git make python3 unzip zip
 
       - name: Build host version and run HTTP/HTTPS integration tests
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
-          make host
+          make RNSF_VERSION="${RELEASE_VERSION}" RNSF_BUILD_COMMIT="${GITHUB_SHA}" host
           python3 tools/host-smoke.py build/romnotsofun-host
 
-      - name: Run metadata catalogue importer tests
-        run: python3 -m unittest discover -s tests -p "test_catalogue_builder.py"
+      - name: Run metadata catalogue importer and sitemap parser tests
+        run: python3 -m unittest discover -s tests -p "test_*.py"
 
       - name: Download pinned PS5 Payload SDK
         shell: bash
@@ -82,7 +84,9 @@ jobs:
           test -f /opt/ps5-payload-sdk/toolchain/prospero.mk
 
       - name: Cross-compile PS5 payload with HTTPS support
-        run: make ps5 PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: make RNSF_VERSION="${RELEASE_VERSION}" RNSF_BUILD_COMMIT="${GITHUB_SHA}" ps5 PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
 
       - name: Inspect and package release files
         shell: bash
@@ -105,8 +109,9 @@ jobs:
           cp README.md LICENSE "dist/staging/${package_dir}/"
           cp examples/catalog.sample.json examples/catalog.metadata.sample.json \
              "dist/staging/${package_dir}/examples/"
-          cp tools/catalogue_builder.py "dist/staging/${package_dir}/tools/"
+          cp tools/catalogue_builder.py tools/romsfun_scraper.py "dist/staging/${package_dir}/tools/"
           cp docs/ARCHITECTURE.md docs/CATALOGUE_IMPORT.md \
+             docs/ROMSFUN_SCRAPER.md docs/STORAGE_SCANNING.md \
              docs/DATA_MODEL.md docs/ROADMAP.md \
              "dist/staging/${package_dir}/docs/"
 
@@ -117,10 +122,11 @@ jobs:
           mbedTLS: v3.6.4
           Source commit: ${GITHUB_SHA}
           Host HTTP/HTTPS integration tests: passed
-          Catalogue importer tests: passed
+          Catalogue importer/sitemap parser tests: passed
+          Read-only library scanner host tests: passed
+          Single-instance update handover host test: passed
           PS5 cross-compilation: passed
-          PS5 hardware launch: not yet verified
-          Library scanning: not included in this build
+          PS5 hardware launch and volume mapping: not yet verified
           EOF
 
           cp build/ps5/romnotsofun.elf "dist/assets/RomNotSoFun-${RELEASE_VERSION}-PS5.elf"
@@ -162,19 +168,24 @@ jobs:
               '## RomNotSoFun ' + version,
               '',
               'Preview build from commit ' + context.sha + '.',
-              'Host HTTP/HTTPS integration tests, catalogue importer tests, and PS5 cross-compilation passed in CI.',
+              'Host HTTP/HTTPS tests, catalogue/sitemap parser tests, read-only scanner tests, single-instance handover tests, and PS5 cross-compilation passed in CI.',
               '',
               '### Included',
               '- PS5 ELF payload with the refreshed dark dashboard and RomsFun-pink accents.',
               '- Store cards for metadata-only catalogue entries; these show their source listing and do not invent download URLs.',
               '- Metadata catalogue builder (tools/catalogue_builder.py) for URL lists and browser-saved HTML pages.',
               '- Metadata catalogue sample and import documentation.',
+              '- Read-only Library and Storage tabs for accessible internal data, USB, and extended-storage mount points.',
+              '- Version and source commit shown in the dashboard header and /api/health.',
+              '- File lock and loopback-only graceful single-instance handover; blocked while downloads are queued or running.',
+              '- Permission/robots-gated sitemap metadata importer plus offline saved-page importer; metadata-only records contain no download URLs.',
               '- Existing on-console HTTP/HTTPS download queue.',
               '',
               '### Not included / not verified',
-              '- Internal SSD and USB library scanning are not included in this build.',
-              '- PS5 physical-console launch/runtime validation has not been performed.',
-              '- The metadata importer is offline; it does not crawl the site, resolve download hosts, or fetch game files.',
+              '- Scanner sees only paths exposed to the payload; it does not enumerate protected system databases or mount/inspect image files.',
+              '- For the first update from a pre-handover ELF, unload the old payload once manually. Subsequent compatible builds can hand over without duplicate servers.',
+              '- PS5 physical-console launch, exact mount mapping, and firmware/runtime validation have not been performed.',
+              '- Live sitemap mode requires site permission and robots.txt approval; it stops on Cloudflare challenges or HTTP 403/429 and does not bypass them.',
               '',
               '### Network note',
               '- The dashboard has no authentication. Use only on a trusted private LAN and do not expose port 7070 publicly.',

@@ -3,14 +3,16 @@
 RomNotSoFun can build a metadata-only Store catalogue from RomsFun listing URLs
 or HTML pages that you have saved manually in a browser.
 
-## Important boundary
+## Import modes
 
-The importer is intentionally offline. It does not crawl RomsFun, make requests
-to its download pages, resolve file-hosting links, bypass Cloudflare challenges,
-or fetch game files. Supply only sources and metadata you are entitled to use.
-Automated or systematic extraction from a website may require the site's
-permission. If RomsFun provides an API or written scraping permission, a
-separate provider adapter can be implemented against that documented interface.
+The offline importer below accepts URL lists and HTML pages saved manually in a
+browser. A separate live sitemap importer is available in
+[ROMSFUN_SCRAPER.md](ROMSFUN_SCRAPER.md). Live mode requires an explicit
+permission acknowledgement and an accessible robots.txt policy that allows
+its sitemap and page requests. Confirm the current terms for the exact domain
+before using it. It stops on HTTP 403/429 and never bypasses Cloudflare,
+solves challenges, uses browser cookies, resolves file-host URLs or fetches
+files. If permission or robots access is unclear, use the offline mode.
 
 ## Quick start
 

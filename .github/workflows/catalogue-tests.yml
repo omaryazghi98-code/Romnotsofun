@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - "tools/catalogue_builder.py"
+      - "tools/romsfun_scraper.py"
       - "tests/**"
       - ".github/workflows/catalogue-tests.yml"
 

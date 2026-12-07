@@ -2,10 +2,9 @@
 
 A PS5 homebrew personal game-archive dashboard with **in-app downloads**. The
 project is being built as a local-first preservation tool: it fetches files you
-ask for directly onto the console, catalogues content you already keep, and
-(eventually) tracks metadata and checksums for your own archive copies.
+ask for directly onto the console, catalogues content you already keep, and indexes accessible local archive files without modifying them.
 
-**Current stage: 0.3 — store catalog + in-app downloads.** The app runs as an
+**Current stage: 0.4 — local library scanner + safe payload handover.** The app runs as an
 ELF payload on the console: its dashboard, its store and its downloads all
 happen on the PS5 itself. No PC and no side-serving web server is required —
 open the dashboard from any browser on your LAN (including the console's own
@@ -25,7 +24,10 @@ browser) and fetched files are written straight to console storage.
   - background worker thread with a job queue, progress and cancellation
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
-- A JSON API: health, download list, start, cancel and remove.
+- Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, and indexes known container/archive extensions by filename.
+- A single-instance lock and loopback-only payload handover. A newer ELF asks the running copy to exit cleanly; the handover is refused while downloads are active. A pre-handover build must be unloaded once manually.
+- Build version and commit exposed through `/api/health` and displayed in the dashboard header.
+- A JSON API: health, storage volumes, library scan/list/cancel, download list/start/cancel/remove, and local payload replacement.
 - A host build and a smoke test that exercises plain HTTP **and** HTTPS
   (strict verification failure, insecure mode, missing-CA behaviour, and a
   trusted-CA success case) before anything is tried on the console.
@@ -45,21 +47,29 @@ download content you have the right to use.
 ## Build a metadata catalogue
 
 The offline importer accepts RomsFun listing URLs from a text file or HTML pages
-that you saved manually in a browser. It extracts canonical URLs, Open Graph
-metadata, page titles and supported JSON-LD fields. It does not crawl the site,
-resolve file-hosting links, bypass anti-bot controls, or fetch game files.
+you saved manually in a browser. The optional live sitemap importer is
+permission-gated: it requires an explicit confirmation flag, an accessible
+`robots.txt` that allows the requests, an approved same-site HTTPS sitemap, and
+slow bounded requests. It stops on HTTP 403/429 and never solves challenges,
+uses cookies, resolves external download hosts, or fetches game files. Confirm
+the exact site's current terms before using live mode.
 
 ```bash
+# Offline: import listing URLs or browser-saved HTML
 python3 tools/catalogue_builder.py romsfun-links.txt --platform PS5 --region USA --output catalog.json
-# Or parse a directory of browser-saved HTML pages:
 python3 tools/catalogue_builder.py ./saved-romsfun-pages --platform PS5 --output catalog.json
+
+# Optional live sitemap mode; only after confirming permission and robots policy
+python3 tools/romsfun_scraper.py --confirm-site-permission --output catalog.json --max-pages 100 --delay 3
 ```
 
 The importer merges by canonical listing URL by default; use `--replace` to
 rebuild. Copy the resulting `catalog.json` to `/data/RomNotSoFun/catalog.json`
 on the PS5, then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md)
 for details and limitations. Imported entries are references only and begin
-with `ownership_verified: false`.
+with `ownership_verified: false`. The live sitemap importer is documented in
+[ROMSFUN_SCRAPER.md](docs/ROMSFUN_SCRAPER.md); storage scanning is documented in
+[STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md).
 
 ## Build on Linux / WSL
 
@@ -122,6 +132,11 @@ firmware, or console keys.
 | `GET` | `/` | embedded dashboard |
 | `GET` | `/api/health` | name, version, status, `https` capability |
 | `GET` | `/api/catalog` | raw `catalog.json` for the Store tab (≤ 2 MB) |
+| `GET` | `/api/storage` | mounted internal, USB and extended volumes |
+| `GET` | `/api/library` | current read-only scan status and indexed items |
+| `POST` | `/api/library/scan` | start a bounded library scan |
+| `POST` | `/api/library/cancel` | request scan cancellation |
+| `POST` | `/api/replace` | loopback-only graceful payload handover (blocked during active downloads) |
 | `GET` | `/api/downloads` | download root, capability, job list |
 | `POST` | `/api/downloads` | start a download: `{"url":"...","filename":"..."}` |
 | `POST` | `/api/downloads/<id>/cancel` | cancel a queued/running job |
@@ -139,6 +154,8 @@ for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
 | `RNSF_CATALOG_FILE` | path to the Store's `catalog.json` (default: `<download root>/../catalog.json`, then `./catalog.json`) |
 | `RNSF_CA_BUNDLE` | PEM bundle used to verify HTTPS peers; `none` disables verification with an explicit note |
 | `RNSF_TLS_INSECURE` | set to `1` to skip certificate verification entirely (testing only) |
+| `RNSF_INSTANCE_LOCK_FILE` | optional instance-lock file path (host tests only; PS5 default is `/tmp/romnotsofun.instance.lock`) |
+| `RNSF_SCAN_ROOTS` | optional semicolon-separated scanner roots for host testing; not needed on PS5 |
 
 Without any CA bundle, HTTPS still connects but is recorded as unverified and
 the dashboard shows a warning badge — the console does not ship a host CA file,
@@ -194,7 +211,7 @@ Run the host smoke test and catalogue importer tests:
 
 ```bash
 make host && python3 tools/host-smoke.py build/romnotsofun-host
-python3 -m unittest discover -s tests -p 'test_catalogue_builder.py'
+python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
 ## Project layout
@@ -206,6 +223,11 @@ src/
   http_server.h
   downloads.c       background download engine (queue, HTTP client, storage)
   downloads.h
+  library.c         bounded read-only internal/USB/extended storage scanner
+  library.h
+  singleton.c       file lock + local API handover to prevent duplicate servers
+  singleton.h
+  build_info.h      compile-time version and source commit
   tls.h             optional TLS surface (stubbed out without mbedTLS)
   tls_mbedtls.c     mbedTLS backend
   web_ui.h          generated from ui/index.html
@@ -216,10 +238,14 @@ examples/
   catalog.metadata.sample.json  template for metadata-only references
 tools/
   catalogue_builder.py  offline metadata catalogue importer
+  romsfun_scraper.py    permission/robots-gated metadata-only sitemap importer
   embed_ui.py       embeds the UI into a C header
   host-smoke.py     host HTTP + HTTPS smoke test
 docs/
   ARCHITECTURE.md
+  CATALOGUE_IMPORT.md
+  ROMSFUN_SCRAPER.md
+  STORAGE_SCANNING.md
   DATA_MODEL.md
   ROADMAP.md
 deps/               cloned mbedTLS (gitignored)
@@ -233,8 +259,13 @@ The server binds to the console's network interfaces so another device on your
 LAN can open the dashboard. Keep it on a trusted local network and do not
 forward port `7070` to the public internet. The service has no authentication:
 anyone who can reach the port can queue downloads to the console's storage.
-The download engine fetches only what you ask it to, follows a bounded number
-of redirects, and never serves arbitrary files back out of storage.
+The download engine fetches only explicit URLs you supply, follows a bounded
+number of redirects, and never serves arbitrary files back out of storage.
+The scanner is read-only, depth-limited and excludes common system locations.
+It can only see paths exposed to the payload; it is not a complete inventory of
+protected PS5-installed titles. The service remains unauthenticated, so keep it
+on a trusted LAN. The first update from a pre-handover ELF must be unloaded
+manually; subsequent builds can hand over cleanly.
 
 See [Architecture](docs/ARCHITECTURE.md), [Data model](docs/DATA_MODEL.md), and
 [Roadmap](docs/ROADMAP.md).

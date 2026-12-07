@@ -4,6 +4,9 @@ endif
 
 PS5_HOST ?= ps5
 PS5_PORT ?= 9021
+RNSF_VERSION ?= 0.4.0-dev
+RNSF_BUILD_COMMIT ?= local
+RNSF_BUILD_FLAGS := -DRNSF_VERSION='"$(RNSF_VERSION)"' -DRNSF_BUILD_COMMIT='"$(RNSF_BUILD_COMMIT)"'
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
 
 ELF := build/ps5/romnotsofun.elf
@@ -11,8 +14,8 @@ MBEDTLS_DIR := deps/mbedtls
 MBEDTLS_LIB := deps/mbedtls-ps5/libmbedtls.a
 AR ?= ar
 
-SOURCES := src/main.c src/http_server.c src/downloads.c
-CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isrc
+SOURCES := src/main.c src/http_server.c src/downloads.c src/library.c src/singleton.c
+CFLAGS := -std=c11 -O2 -Wall -Wextra -Werror -Isrc $(RNSF_BUILD_FLAGS)
 LDLIBS_EXTRA :=
 
 ifneq ($(wildcard $(MBEDTLS_DIR)/library/*.c),)
@@ -41,7 +44,7 @@ $(MBEDTLS_LIB): $(wildcard $(MBEDTLS_DIR)/library/*.c)
 	@echo 'mbedTLS ready for PS5: $(MBEDTLS_LIB)'
 endif
 
-$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h $(MBEDTLS_DEP)
+$(ELF): $(SOURCES) src/http_server.h src/downloads.h src/tls.h src/web_ui.h src/library.h src/singleton.h src/build_info.h $(MBEDTLS_DEP)
 	@mkdir -p build/ps5
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS_EXTRA)
 

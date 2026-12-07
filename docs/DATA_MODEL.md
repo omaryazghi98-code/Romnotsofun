@@ -32,6 +32,33 @@ Items missing `title` are skipped by the UI. An item with `source_url` but no
 `url` field renders a Download action. The server enforces a 2 MB file cap and
 a JSON-shaped payload, nothing more — see the two examples in `examples/`.
 
+## Local library item (in-memory scan result, 0.4)
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `id` | integer | scan-local sequential identifier |
+| `title` | string | title from folder metadata or filename fallback |
+| `title_id` | string? | title ID read from `sce_sys/param.json` or inferred from path |
+| `format` | string | `folder`, `ffpfsc`, `ffpfs`, `ffpkg`, `exfat`, `pkg`, `archive` |
+| `storage` | string | user-facing source volume label |
+| `path` | string | full path visible to the payload |
+| `size_bytes` | integer | file size; folder size is not measured in this milestone |
+| `is_directory` | boolean | folder candidate vs file container |
+
+## Storage volume (in-memory scan result, 0.4)
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `mount` | string | mounted path such as `/data` or `/mnt/usb0` |
+| `label` | string | Internal SSD, USB storage, Extended storage |
+| `kind` | string | `internal`, `usb`, `extended` |
+| `total_bytes` | integer | total filesystem capacity where available |
+| `available_bytes` | integer | currently available space |
+| `present` | boolean | volume was accessible at last scan |
+
+Scan results are in memory and are rebuilt on demand/startup; they are not a
+persistent ownership database.
+
 ## Download job (in-memory, 0.2)
 
 Download jobs live only in process memory and disappear on restart. The API

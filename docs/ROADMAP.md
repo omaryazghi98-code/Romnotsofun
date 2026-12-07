@@ -32,13 +32,18 @@
 - [ ] Cover caching/proxy so the console does not depend on remote hotlinking
 - [ ] Optional pagination for catalogs with thousands of items
 
-## 0.4 — local library index
+## 0.4 — local library index and safe payload updates
 
-- [ ] Configurable library roots (internal storage and user-attached USB volumes)
-- [ ] Non-destructive, bounded folder scanner
-- [ ] Versioned local metadata store
-- [ ] Search, sort, platform filters, and file details
-- [ ] Ignore rules and scan cancellation
+- [x] Detect accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts
+- [x] Non-destructive bounded scanner for game folders and recognized archive/container files
+- [x] Folder-game title metadata from `sce_sys/param.json` + `eboot.bin`
+- [x] Searchable library and storage-capacity dashboard
+- [x] Scan progress and cooperative cancellation
+- [x] Build version/commit shown in the dashboard and health API
+- [x] Single-instance advisory lock and loopback-only graceful handover; refuses during active downloads
+- [x] Permission/robots-gated metadata-only sitemap importer; stops on site blocks
+- [ ] Validate scanning and update handover on physical PS5 firmware/loader combinations
+- [ ] Persistent scan index, checksums and per-title ownership confirmation
 
 ## 0.5 — archive integrity
 

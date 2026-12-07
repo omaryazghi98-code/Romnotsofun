@@ -171,6 +171,7 @@ class AppProcess:
     def __init__(self, env_extra: dict[str, str], download_dir: Path):
         env = dict(os.environ)
         env["RNSF_DOWNLOAD_DIR"] = str(download_dir)
+        env["RNSF_INSTANCE_LOCK_FILE"] = str(download_dir / "instance.lock")
         env.update(env_extra)
         self.process = subprocess.Popen(
             [sys.argv[1] if len(sys.argv) > 1 else "build/romnotsofun-host"],
@@ -195,6 +196,8 @@ class AppProcess:
         raise RuntimeError("server did not become ready")
 
     def stop(self) -> None:
+        if self.process.poll() is not None:
+            return
         self.process.terminate()
         try:
             self.process.wait(timeout=3)
@@ -239,13 +242,38 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     _, health = request_json(base + "/api/health")
     assert health["name"] == "RomNotSoFun"
     assert health["status"] == "ok"
-    assert health["version"] == "0.3.0"
+    assert str(health["version"]).startswith("0.4.0"), health
     assert health["https"] is tls_capable
+    assert health["build_commit"]
+
+    # Read-only scanner sees the test volume, folder metadata and image formats.
+    deadline = time.time() + 8
+    library = None
+    while time.time() < deadline:
+        _, library = request_json(base + "/api/library")
+        if not library["status"]["running"]:
+            break
+        time.sleep(0.05)
+    assert library is not None and library["status"]["running"] is False, library
+    assert library["status"]["item_count"] >= 2, library
+    found = {item["format"]: item for item in library["items"]}
+    assert found["folder"]["title"] == "Test Game", found
+    assert found["folder"]["title_id"] == "CUSA12345", found
+    assert "ffpfsc" in found, found
+    _, storage = request_json(base + "/api/storage")
+    assert storage["count"] == 1, storage
+    assert storage["volumes"][0]["kind"] == "test", storage
+
+    # A deliberate second scan is accepted and returns a consistent snapshot.
+    status, _ = request_json(base + "/api/library/scan", method="POST")
+    assert status == 202, status
 
     with urllib.request.urlopen(base + "/", timeout=2) as response:
         html = response.read().decode("utf-8")
     assert "RomNotSoFun" in html
-    assert "Your library starts here" in html
+    assert 'id="app-version"' in html
+    assert 'id="library-scan"' in html
+    assert 'id="storage-grid"' in html
     assert "Downloads" in html
     assert "Store" in html
 
@@ -317,6 +345,7 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     # Cancellation of a slow transfer, with conflict checks while active.
     slow = start_download(base, origin + "/slow")
     wait_for_job(slow["id"], {"running"}, timeout=5)
+    assert expect_error(base + "/api/replace", method="POST") == 409
     assert expect_error(
         base + f"/api/downloads/{slow['id']}", method="DELETE"
     ) == 409
@@ -430,12 +459,23 @@ def main() -> int:
         }),
         encoding="utf-8",
     )
+    scan_root = Path(tempfile.mkdtemp(prefix="rnsf-scan-"))
+    game_dir = scan_root / "Test Game"
+    (game_dir / "sce_sys").mkdir(parents=True)
+    (game_dir / "sce_sys" / "param.json").write_text(
+        json.dumps({"titleId": "CUSA12345", "titleName": "Test Game"}),
+        encoding="utf-8",
+    )
+    (game_dir / "eboot.bin").write_bytes(b"test")
+    (scan_root / "backup.ffpfsc").write_bytes(b"read-only-test-container")
+
     tls_capable = False
 
     try:
         # Phase A: strict TLS verification, all plain-HTTP behaviour.
         print("phase A: dashboard + plain HTTP + strict TLS checks")
-        app = AppProcess({"RNSF_CATALOG_FILE": str(catalog_path)},
+        app = AppProcess({"RNSF_CATALOG_FILE": str(catalog_path),
+                          "RNSF_SCAN_ROOTS": str(scan_root)},
                          download_root)
         try:
             _, health = request_json(app.base + "/api/health")
@@ -444,6 +484,23 @@ def main() -> int:
                 print("warning: binary supports HTTPS but the TLS origin "
                       "(openssl) was unavailable; TLS checks skipped")
             phase_basic(app, http_port, https_port, tls_capable)
+
+            # Sending a second ELF replaces the running instance instead of
+            # leaving two processes competing for port 7070.
+            old_app = app
+            app = AppProcess({"RNSF_SCAN_ROOTS": str(scan_root)}, download_root)
+            old_app.process.wait(timeout=5)
+            deadline = time.time() + 5
+            while time.time() < deadline:
+                try:
+                    _, new_health = request_json(app.base + "/api/health")
+                    if new_health["name"] == "RomNotSoFun":
+                        break
+                except (OSError, urllib.error.URLError):
+                    time.sleep(0.1)
+            else:
+                raise AssertionError("new payload did not take over port 7070")
+            assert old_app.process.poll() is not None
         finally:
             app.stop()
 
@@ -491,6 +548,7 @@ def main() -> int:
         origin_handle.shutdown()
         shutil.rmtree(download_root, ignore_errors=True)
         shutil.rmtree(catalog_dir, ignore_errors=True)
+        shutil.rmtree(scan_root, ignore_errors=True)
         if cert_dir is not None:
             shutil.rmtree(cert_dir, ignore_errors=True)
 
