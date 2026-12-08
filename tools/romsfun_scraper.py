@@ -3,8 +3,9 @@
 
 Collects listing metadata - title, platform, genre, developer, publisher, cover
 image and source URL - from the site's public WordPress REST API. It never
-stores a download URL unless --extract-urls is used, in which case the first
-archive link (zip/iso/rar/7z/gz) found on each listing page is collected.
+stores a file-host download link. With --extract-urls it stores the first
+same-site /download/ page URL found on each listing, which is stable: the PS5
+payload resolves that page to a fresh signed file link on every download.
 
 Live use is permission-gated and robots-aware. Confirm the current terms for the
 exact domain before running it.
@@ -401,13 +402,13 @@ def scrape(args, console_ids: list[int], type_ids: list[int], consoles: dict,
             if args.extract_urls and record:
                 try:
                     page_body, _ = fetch_response(item['link'], "text/html", MAX_PAGE_BYTES)
-                    extracted = _extract_download_url(page_body)
-                    if extracted:
-                        record["url"] = extracted
-                        print(f"extracted URL for {record.get('title')}: {extracted}",
+                    page_url = download_page_url(page_body)
+                    if page_url:
+                        record["url"] = page_url
+                        print(f"download page for {record.get('title')}: {page_url}",
                               file=sys.stderr)
                 except (HTTPError, URLError, OSError, ValueError) as e:
-                    print(f"warning: could not extract URL for {record.get('title')}: {e}",
+                    print(f"warning: could not find a download page for {record.get('title')}: {e}",
                           file=sys.stderr)
             added += 1
             if args.max_items and len(records) >= args.max_items:
@@ -432,7 +433,8 @@ def build_document(items: list[dict]) -> dict:
         "version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "source": "romsfun.com",
-        "source_policy": "Metadata references only. No file/download URLs are collected.",
+        "source_policy": "Metadata references only. Download page URLs may be stored; "
+                         "file-host links are never collected.",
         "items": sorted(items, key=lambda item: str(item.get("title", "")).casefold()),
     }
 
@@ -455,70 +457,31 @@ def fit_records(records: list[dict], max_bytes: int) -> tuple[list[dict], int]:
     return records[:low], len(records) - low
 
 
-ARCHIVE_EXTENSIONS = ('.zip', '.iso', '.rar', '.7z', '.tar', '.gz', '.xz', '.bz2', '.chd')
-
-
-FILE_HOST_SKIP = (
-    "gmpg.org", "yoast.com", "w3.org", "s.w.org", "googletagmanager.com",
-    "google.", "gravatar.com", "cloudflare",
+DOWNLOAD_PAGE_PATTERN = re.compile(
+    r'<a\s[^>]*href=["\']([^"\']*?/download/[^"\']*)["\']', re.IGNORECASE
 )
 
 
-def _is_file_like(url: str) -> bool:
-    path_part = re.split(r"[?#]", url, maxsplit=1)[0].lower()
-    return any(path_part.endswith(ext) for ext in ARCHIVE_EXTENSIONS)
+def download_page_url(html_bytes: bytes) -> str | None:
+    """Return the first same-site /download/ page URL on a listing page, or None.
 
-
-def _external_file_url(text: str) -> str | None:
-    """Return the first absolute file-host URL in page text, or None."""
-    urls = re.findall(r"https?://[^\s\"'<>]+", text)
-    fallback: str | None = None
-    for url in urls:
-        lowered = url.lower()
-        if "cf-chl-" in lowered or "verify you are human" in lowered:
-            continue
-        parsed = urlparse(url)
-        host = (parsed.netloc or "").lower()
-        if not host:
-            continue
-        if host == "romsfun.com" or host.endswith(".romsfun.com"):
-            continue
-        if any(host == skip or host.endswith("." + skip) for skip in FILE_HOST_SKIP):
-            continue
-        if fallback is None:
-            fallback = url
-        if _is_file_like(url):
-            return html.unescape(url)
-    if fallback is not None and _is_file_like(fallback):
-        return html.unescape(fallback)
-    return None
-
-
-def _extract_download_url(html_bytes: bytes) -> str | None:
-    """Resolve the first archive download URL from a listing page, or None."""
+    Only the page URL is stored. The file links such pages hand out are signed
+    and time-limited, while the payload resolves the page again on every
+    download attempt, so a scraped catalogue never carries an expiring link.
+    """
     text = html_bytes.decode("utf-8", errors="replace")
     lowered = text.lower()
     if "cf-chl-" in lowered or "just a moment" in lowered or "verify you are human" in lowered:
         raise PermissionError("Cloudflare/challenge page detected; stopping without bypass")
-    match = re.search(r'<a\s[^>]*href=["\']([^"\']*?/download/[^"\']*)["\']', text, re.IGNORECASE)
-    if not match:
-        return None
-    url = match.group(1)
-    candidates: list[str] = []
-    if url.startswith("http"):
-        candidates.append(url)
-    else:
-        candidates.append("https://romsfun.com" + url)
-    trimmed = url.rstrip("/")
-    candidates.append(trimmed + "/1")
-    for candidate in dict.fromkeys(candidates):
-        try:
-            body, _status = fetch_response(candidate, "text/html", MAX_PAGE_BYTES)
-        except (HTTPError, URLError, OSError, ValueError):
+    for match in DOWNLOAD_PAGE_PATTERN.finditer(text):
+        raw = html.unescape(match.group(1))
+        candidate = raw if raw.startswith("http") else "https://romsfun.com" + raw
+        if not same_site_https(candidate):
             continue
-        found = _external_file_url(body.decode("utf-8", errors="replace"))
-        if found:
-            return found
+        path = urlparse(candidate).path
+        if not path.startswith("/download/"):
+            continue
+        return "https://romsfun.com" + path
     return None
 
 
@@ -603,8 +566,9 @@ def main(argv: list[str] | None = None) -> int:
     cli.add_argument("--list-types", action="store_true",
                      help="print available ROM types and exit")
     cli.add_argument("--extract-urls", action="store_true",
-                     help="extract first archive download URL from each listing page; "
-                          "implies --confirm-site-permission")
+                     help="store the first same-site /download/ page URL from each "
+                          "listing (the payload resolves its file link); "
+                          "requires --confirm-site-permission")
     args = cli.parse_args(argv)
 
     if not 1 <= args.per_page <= 100:

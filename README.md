@@ -86,7 +86,9 @@ records at `--max-bytes` (default 1.9 MB) and reports how many it omitted. Copy
 the resulting `catalog.json` to `/data/RomNotSoFun/catalog.json` on the PS5,
 then reload the Store. See [Catalogue import](docs/CATALOGUE_IMPORT.md) for
 details and limitations. Imported entries are references only and begin with
-`ownership_verified: false`; they never contain a download URL. The live
+`ownership_verified: false`; they never contain a file-host link (the live
+scraper's `--extract-urls` stores a stable RomsFun `/download/` page URL that
+the payload resolves at download time). The live
 importer is documented in [ROMSFUN_SCRAPER.md](docs/ROMSFUN_SCRAPER.md);
 storage scanning is documented in [STORAGE_SCANNING.md](docs/STORAGE_SCANNING.md), and extraction behavior and limits are described in [ARCHIVE_ENGINE.md](docs/ARCHIVE_ENGINE.md).
 
@@ -229,8 +231,9 @@ the right to download (your own rips, homebrew, freeware), and point
 
 Every item needs `title`. The direct-download `url` is optional: without it,
 a record can still appear as a metadata-only card with a `source_url` link.
-Only entries with an explicitly supplied direct `url` show a Download action.
-The importer never turns a listing page into a file URL. The server passes the
+Only entries with an explicitly supplied `url` show a Download action; it may be
+a direct file URL or a RomsFun `/download/` page, which the engine resolves to a
+fresh file link. The server passes the
 catalogue through unchanged, rejects files over 2 MB or that are not JSON, and
 never fetches the catalogue itself — covers are loaded directly by the browser.
 

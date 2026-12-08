@@ -2,6 +2,7 @@ import json
 import unittest
 from tools.romsfun_scraper import (
     build_document,
+    download_page_url,
     encode_document,
     extract_record,
     fit_records,
@@ -86,6 +87,31 @@ class RomsFunScraperTests(unittest.TestCase):
         self.assertIsNone(parse_rom_item({
             "link": "https://romsfun.com/roms/ps2/x.html", "title": {"rendered": ""}
         }))
+
+    def test_listing_page_yields_stable_download_page_url(self):
+        html = b'''<html><body>
+        <a href="/download/sample-game-6-48404/4?e=1796562111&amp;s=token">Download</a>
+        <a href="https://sto.romsfast.com/PSX/Sample%20Game.zip?e=1&amp;s=abc">mirror</a>
+        </body></html>'''
+        url = download_page_url(html)
+        self.assertEqual(url, "https://romsfun.com/download/sample-game-6-48404/4")
+        self.assertNotIn("e=", url)
+        self.assertNotIn("romsfast", url)
+
+    def test_download_page_skips_foreign_links(self):
+        html = (
+            b'<a href="https://example.org/download/x/1">x</a>'
+            b'<a href="/download/real-game-1/1">y</a>'
+        )
+        self.assertEqual(download_page_url(html),
+                         "https://romsfun.com/download/real-game-1/1")
+
+    def test_download_page_absent(self):
+        self.assertIsNone(download_page_url(b"<html><body>nothing</body></html>"))
+
+    def test_download_page_rejects_challenge(self):
+        with self.assertRaises(PermissionError):
+            download_page_url(b"<html><title>Just a moment...</title></html>")
 
     def test_fit_records_measures_pretty_printed_output(self):
         records = [{"title": "X" * 200, "id": index} for index in range(40)]
