@@ -89,13 +89,39 @@ class OriginHandler(BaseHTTPRequestHandler):
         try:
             with RANGES_LOCK:
                 RANGES.append((self.path, self.headers.get("Range")))
-            if self.path == "/file.bin":
+            route = self.path.split("?", 1)[0]
+            if route == "/file.bin":
                 self._send_ranged(PAYLOAD, "application/octet-stream")
-            elif self.path == "/archive.zip":
+            elif route == "/archive.zip":
                 self._send_body(200, ARCHIVE_PAYLOAD, [("Content-Type", "application/zip")])
-            elif self.path == "/redirect":
+            elif route == "/redirect":
                 self._send_body(302, b"", [("Location", "/file.bin")])
-            elif self.path == "/chunked":
+            elif route == "/listing":
+                # A stable listing page with a decoy and a signed file link.
+                port = self.server.server_address[1]
+                body = (
+                    "<html><body>"
+                    '<a href="https://romsfun.com/download/decoy/1">decoy</a>'
+                    f'<a href="http://127.0.0.1:{port}/file.bin?e=1&amp;s=abc">dl</a>'
+                    "</body></html>"
+                ).encode()
+                self._send_body(200, body, [("Content-Type", "text/html")])
+            elif route == "/expiring":
+                # The first link is stale (403); the next fetch hands out a
+                # working one, which is what a re-resolved signature looks like.
+                port = self.server.server_address[1]
+                with RANGES_LOCK:
+                    seen = sum(1 for path, _ in RANGES if path == "/expiring")
+                target = "/stale.bin" if seen == 1 else "/file.bin"
+                body = f'<a href="http://127.0.0.1:{port}{target}">dl</a>'.encode()
+                self._send_body(200, body, [("Content-Type", "text/html")])
+            elif route == "/stale.bin":
+                self._send_body(403, b"Sorry, your request is invalid.",
+                                [("Content-Type", "text/plain")])
+            elif route == "/forbidden":
+                # A stale signed link is refused with 403 by the file host.
+                self._send_body(403, b"request is invalid\n", [("Content-Type", "text/plain")])
+            elif route == "/chunked":
                 self.send_response(200)
                 self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Content-Type", "application/octet-stream")
@@ -104,7 +130,7 @@ class OriginHandler(BaseHTTPRequestHandler):
                     piece = PAYLOAD[start:start + 3500]
                     self.wfile.write(b"%X\r\n" % len(piece) + piece + b"\r\n")
                 self.wfile.write(b"0\r\n\r\n")
-            elif self.path == "/slow":
+            elif route == "/slow":
                 total = SLOW_TOTAL
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
@@ -117,7 +143,7 @@ class OriginHandler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk[:piece])
                     sent += piece
                     time.sleep(0.05)
-            elif self.path == "/slow-range":
+            elif route == "/slow-range":
                 # Range-capable slow transfer used to kill the payload mid-flight.
                 start = self._range_start(SLOW_TOTAL)
                 remaining = SLOW_TOTAL - start
@@ -451,6 +477,13 @@ def phase_basic(app: AppProcess, http_port: int, https_port: int,
     assert job["filename"] == "chunked", job["filename"]
     assert_payload(app.download_dir / "chunked")
 
+    # A refused link reports the status and says a fresh link is needed.
+    job = start_download(base, origin + "/forbidden")
+    job = wait_for_job(job["id"], {"error"}, timeout=15)
+    assert job["error"] and "403" in job["error"] and "re-resolve" in job["error"], job
+    status, _ = request_json(base + f"/api/downloads/{job['id']}", method="DELETE")
+    assert status == 204
+
     # Filename sanitisation: path traversal is stripped.
     job = start_download(base, origin + "/file.bin", filename="../evil.txt")
     job = wait_for_job(job["id"], {"done"})
@@ -542,6 +575,35 @@ def phase_verified_https(app: AppProcess, https_port: int,
     assert not job["tls_note"], job["tls_note"]
     assert job["bytes_done"] == len(PAYLOAD)
     assert_payload(app.download_dir / job["filename"])
+
+
+def phase_listing_page(download_root: Path, http_port: int) -> None:
+    """A listing page is resolved to its file link, and re-resolved when stale."""
+    base = "http://127.0.0.1:7070"
+    origin = f"http://127.0.0.1:{http_port}"
+    app = AppProcess({"RNSF_LINK_PAGE_HOSTS": "127.0.0.1"}, download_root)
+    try:
+        RANGES.clear()
+        job = start_download(base, origin + "/listing", filename="from-listing.bin")
+        job = wait_for_job(job["id"], {"done"}, timeout=20)
+        assert job["bytes_done"] == len(PAYLOAD), job
+        assert_payload(download_root / "from-listing.bin")
+        with RANGES_LOCK:
+            paths = [path for path, _ in RANGES]
+        assert any(path.startswith("/file.bin?e=1&s=abc") for path in paths), paths
+
+        # A refused (expired) link is resolved again from the page and retried.
+        RANGES.clear()
+        job = start_download(base, origin + "/expiring", filename="refreshed.bin")
+        job = wait_for_job(job["id"], {"done"}, timeout=20)
+        assert job["error"] is None, job
+        assert_payload(download_root / "refreshed.bin")
+        with RANGES_LOCK:
+            paths = [path for path, _ in RANGES]
+        assert paths.count("/expiring") >= 2, paths
+        assert "/stale.bin" in paths, paths
+    finally:
+        app.stop()
 
 
 def phase_journal_resume(download_root: Path, http_port: int) -> None:
@@ -816,6 +878,9 @@ def main() -> int:
 
         print("phase H: SIGKILL mid-transfer, resume after restart")
         phase_kill_resume(download_root, http_port)
+
+        print("phase I: listing page resolves a fresh file link")
+        phase_listing_page(download_root, http_port)
 
         print("Host smoke test passed.")
         return 0

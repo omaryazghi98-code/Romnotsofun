@@ -129,7 +129,11 @@ are passed through byte-for-byte; item filtering (title present) happens in the 
 may include source_url, cover, description, platform, region and publisher.
 They render a View listing link, not a download action. A separate direct-file
 url is optional and only enables Download when the user has supplied a URL they
-are authorized to use. Cover images are loaded by the browser directly.
+are authorized to use. That url may also be a RomsFun page (any URL containing
+`/download/`): the download engine resolves it to the archive link on the page
+before transferring, and resolves it again if the host refuses the link with
+401/403/404/410, so signed and expiring file links stay fresh. Cover images are
+loaded by the browser directly.
 
 ## Metadata catalogue import
 

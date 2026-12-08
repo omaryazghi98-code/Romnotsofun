@@ -75,6 +75,18 @@ With `--extract-urls`, for each listing the scraper:
    `sto.romsfast.com`, `cdn.psgamedl.com` or `sto2.romsforever.co`);
 3. stores that URL in the record's `url` field.
 
+Those file-host URLs are signed and time-limited (the `e=` query parameter is
+the expiry as a Unix timestamp). Once a link expires the host refuses it with
+HTTP 401/403 and the body `Sorry, your request is invalid.`, and re-sending
+headers for the old link does not help.
+
+The payload refreshes the signature itself: a job URL that is a RomsFun page or
+contains `/download/` is fetched before the transfer, its first archive link is
+used, and if the host then refuses that link the page is resolved again and the
+transfer retried (at most twice, keeping any staged bytes for a Range resume).
+Storing the `/download/...` page URL in the record's `url` field instead of the
+direct file link therefore keeps a catalogue usable indefinitely.
+
 The resulting catalogue carries `url` only for records where a download link
 was found; everything else keeps metadata-only entries. The PS5 payload then
 shows a **Download** button for those records and, after the download

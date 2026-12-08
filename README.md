@@ -174,6 +174,15 @@ for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
 bytes were already staged when a `Range` resume began (`0` for a fresh
 transfer). Jobs restored from the journal keep their original `id`.
 
+File hosts often hand out signed, time-limited links (a `?e=<unix-time>&s=<signature>`
+suffix). A download URL that is a RomsFun page (or contains `/download/`) is
+used as a listing page: the engine fetches it, takes the first archive link it
+points at, and — when the host refuses that link with `401`/`403`/`404`/`410`
+— resolves the page again and retries (twice at most). Storing the page URL in
+the catalogue therefore keeps the signature fresh. A direct file URL cannot be
+refreshed; when it expires the job fails with a "link refused" error and needs
+a new URL.
+
 ## Environment variables
 
 | Variable | Effect |
@@ -181,6 +190,7 @@ transfer). Jobs restored from the journal keep their original `id`.
 | `RNSF_DOWNLOAD_DIR` | override the download root (default: `/data/RomNotSoFun/downloads` on the console, `./downloads` on a host) |
 | `RNSF_CATALOG_FILE` | path to the Store's `catalog.json` (default: `<download root>/../catalog.json`, then `./catalog.json`) |
 | `RNSF_JOB_JOURNAL` | path to the durable download-job journal (default: `<download root>/../download-jobs.json`) |
+| `RNSF_LINK_PAGE_HOSTS` | semicolon-separated extra hosts whose extension-less URLs are treated as listing pages (host testing aid) |
 | `RNSF_CA_BUNDLE` | PEM bundle used to verify HTTPS peers; `none` disables verification with an explicit note |
 | `RNSF_TLS_INSECURE` | set to `1` to skip certificate verification entirely (testing only) |
 | `RNSF_STARTUP_LOG` | override the startup-log path (default: `/data/RomNotSoFun/startup.log`, then `/tmp/romnotsofun-startup.log`; mainly useful for host tests) |

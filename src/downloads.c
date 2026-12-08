@@ -1444,11 +1444,411 @@ static int parse_content_range(const char *value, long long *start,
     return 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* Listing pages                                                        */
+/* ------------------------------------------------------------------ */
+/*
+ * File hosts hand out signed, time-limited links. The listing page that leads
+ * to them is stable, so a job may point at one: the payload resolves the page
+ * to a direct file link just before the transfer and resolves it again when
+ * the host refuses the link, which is what an expired signature looks like.
+ */
+
+#define RNSF_PAGE_MAX (256 * 1024)
+
+static int url_looks_like_file(const char *url)
+{
+    static const char *const suffixes[] = {
+        ".zip", ".iso", ".rar", ".7z", ".tar", ".gz", ".xz", ".bz2",
+        ".chd", ".pkg", ".fpkg", ".bin", ".elf", ".pup", ".exfat",
+    };
+    size_t length = 0;
+
+    while (url[length] != '\0' && url[length] != '?' && url[length] != '#') {
+        length++;
+    }
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        size_t suffix_length = strlen(suffixes[i]);
+        if (length >= suffix_length &&
+            ascii_equal_ci(url + length - suffix_length, suffixes[i],
+                           suffix_length)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int host_in_list(const char *list, const char *host)
+{
+    size_t host_length = strlen(host);
+    const char *cursor = list;
+
+    while (*cursor != '\0') {
+        const char *end = strchr(cursor, ';');
+        size_t length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+
+        if (length > 0 && length == host_length &&
+            ascii_equal_ci(cursor, host, length)) {
+            return 1;
+        }
+        if (end == NULL) {
+            break;
+        }
+        cursor = end + 1;
+    }
+    return 0;
+}
+
+/* A listing page, not a file: RomsFun, any /download/ page, or a host in
+ * RNSF_LINK_PAGE_HOSTS (the host smoke test uses that). */
+static int url_points_to_listing(const rnsf_url *url)
+{
+    const char *extra = getenv("RNSF_LINK_PAGE_HOSTS");
+    size_t host_length = strlen(url->host);
+
+    if (url_looks_like_file(url->target)) {
+        return 0;
+    }
+    if ((host_length == 11 && ascii_equal_ci(url->host, "romsfun.com", 11)) ||
+        (host_length > 12 &&
+         ascii_equal_ci(url->host + host_length - 12, ".romsfun.com", 12))) {
+        return 1;
+    }
+    if (strstr(url->target, "/download/") != NULL) {
+        return 1;
+    }
+    return extra != NULL && extra[0] != '\0' && host_in_list(extra, url->host);
+}
+
+static int url_host_is_skipped(const char *url)
+{
+    static const char *const skipped[] = {
+        "romsfun.com", "gmpg.org", "yoast.com", "w3.org", "s.w.org",
+        "googletagmanager.com", "google.", "gravatar.com", "cloudflare",
+        "facebook.com", "twitter.com",
+    };
+    const char *authority = strstr(url, "://");
+    char host[256];
+    size_t length = 0;
+
+    if (authority == NULL) {
+        return 0;
+    }
+    authority += 3;
+    while (authority[length] != '\0' && authority[length] != '/' &&
+           authority[length] != '?' && length + 1 < sizeof(host)) {
+        host[length] = (char)tolower((unsigned char)authority[length]);
+        length++;
+    }
+    host[length] = '\0';
+    for (size_t i = 0; i < sizeof(skipped) / sizeof(skipped[0]); i++) {
+        if (strstr(host, skipped[i]) != NULL) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Find the first archive link on a listing page. Returns 1 when found. */
+static int page_file_link(const char *page, char *out, size_t cap)
+{
+    const char *cursor = page;
+
+    while ((cursor = strstr(cursor, "http")) != NULL) {
+        char candidate[RNSF_DOWNLOAD_URL_MAX];
+        size_t length = 0;
+        size_t written = 0;
+
+        if (strncmp(cursor, "https://", 8) != 0 &&
+            strncmp(cursor, "http://", 7) != 0) {
+            cursor += 4;
+            continue;
+        }
+        while (cursor[length] != '\0' && written + 1 < sizeof(candidate)) {
+            char c = cursor[length];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '"' ||
+                c == '\'' || c == '<' || c == '>' || c == '\\' || c == ')' ||
+                c == ']') {
+                break;
+            }
+            if (strncmp(cursor + length, "&amp;", 5) == 0) {
+                candidate[written++] = '&';
+                length += 5;
+                continue;
+            }
+            candidate[written++] = c;
+            length++;
+        }
+        candidate[written] = '\0';
+        cursor += length > 0 ? length : 4;
+
+        if (written < 8 || !url_looks_like_file(candidate) ||
+            url_host_is_skipped(candidate)) {
+            continue;
+        }
+        snprintf(out, cap, "%s", candidate);
+        return 1;
+    }
+    return 0;
+}
+
+static int format_host_header(const rnsf_url *url, char *out, size_t cap)
+{
+    int include_port = (url->tls && strcmp(url->port, "443") != 0) ||
+                       (!url->tls && strcmp(url->port, "80") != 0);
+    int written;
+
+    if (strchr(url->host, ':') != NULL) {
+        written = include_port
+            ? snprintf(out, cap, "[%s]:%s", url->host, url->port)
+            : snprintf(out, cap, "[%s]", url->host);
+    } else {
+        written = include_port
+            ? snprintf(out, cap, "%s:%s", url->host, url->port)
+            : snprintf(out, cap, "%s", url->host);
+    }
+    return (written > 0 && written < (int)cap) ? 0 : -1;
+}
+
+/* Read a status code and a Location header from a raw header block. */
+static int response_head_parse(const char *block, size_t length, int *status,
+                               char *location, size_t cap)
+{
+    size_t pos;
+    size_t line_end = 0;
+    const char *space;
+    long value;
+
+    *status = 0;
+    location[0] = '\0';
+
+    while (line_end < length && block[line_end] != '\n') {
+        line_end++;
+    }
+    if (line_end < 12 || strncmp(block, "HTTP/1.", 7) != 0) {
+        return -1;
+    }
+    space = (const char *)memchr(block, ' ', line_end);
+    if (space == NULL) {
+        return -1;
+    }
+    value = strtol(space + 1, NULL, 10);
+    if (value < 100 || value > 599) {
+        return -1;
+    }
+    *status = (int)value;
+
+    pos = line_end + 1;
+    while (pos < length) {
+        size_t stop;
+        size_t line_length;
+
+        line_end = pos;
+        while (line_end < length && block[line_end] != '\n') {
+            line_end++;
+        }
+        stop = line_end;
+        if (stop > pos && block[stop - 1] == '\r') {
+            stop--;
+        }
+        line_length = stop - pos;
+        if (line_length == 0) {
+            break;
+        }
+        if (line_length > 9 && ascii_equal_ci(block + pos, "Location:", 9)) {
+            const char *text = block + pos + 9;
+            size_t text_length = line_length - 9;
+
+            while (text_length > 0 && (*text == ' ' || *text == '\t')) {
+                text++;
+                text_length--;
+            }
+            if (text_length >= cap) {
+                text_length = cap - 1;
+            }
+            memcpy(location, text, text_length);
+            location[text_length] = '\0';
+        }
+        pos = line_end + 1;
+    }
+    return 0;
+}
+
+/*
+ * Fetch a listing page into a fresh buffer, following redirects. Returns a
+ * malloc'd NUL-terminated document, or NULL with `err` set.
+ */
+static char *fetch_page(rnsf_dl_job *job, const rnsf_url *start, char *err,
+                        size_t err_size, char *note, size_t note_size,
+                        int *canceled)
+{
+    rnsf_url url = *start;
+    int redirects = 0;
+    char *page;
+
+    *canceled = 0;
+    page = (char *)malloc(RNSF_PAGE_MAX + 1);
+    if (page == NULL) {
+        snprintf(err, err_size, "out of memory");
+        return NULL;
+    }
+
+    for (;;) {
+        rnsf_conn conn;
+        rnsf_readbuf buffer;
+        char header_block[RNSF_HEADER_BUFFER];
+        char location[RNSF_DOWNLOAD_URL_MAX];
+        char host_header[300];
+        char request[1536];
+        size_t used = 0;
+        int status = 0;
+        int written;
+        ssize_t header_bytes;
+
+        if (job_cancelled(job)) {
+            *canceled = 1;
+            free(page);
+            return NULL;
+        }
+        if (conn_open(&conn, &url, err, err_size, note, note_size) != 0) {
+            free(page);
+            return NULL;
+        }
+        if (url.tls) {
+            job_set_tls(job, rnsf_tls_peer_verified(conn.tls) ? 1 : 0);
+        } else {
+            job_set_tls(job, -1);
+        }
+
+        memset(&buffer, 0, sizeof(buffer));
+        if (format_host_header(&url, host_header, sizeof(host_header)) != 0) {
+            snprintf(err, err_size, "request too long");
+            conn_close(&conn);
+            free(page);
+            return NULL;
+        }
+        written = snprintf(request, sizeof(request),
+                           "GET %s HTTP/1.1\r\n"
+                           "Host: %s\r\n"
+                           "User-Agent: RomNotSoFun/0.2\r\n"
+                           "Accept: text/html,application/xhtml+xml\r\n"
+                           "Connection: close\r\n"
+                           "\r\n",
+                           url.target, host_header);
+        if (written <= 0 || written >= (int)sizeof(request)) {
+            snprintf(err, err_size, "request too long");
+            conn_close(&conn);
+            free(page);
+            return NULL;
+        }
+        if (conn_write_all(&conn, request, (size_t)written, err, err_size) < 0) {
+            conn_close(&conn);
+            free(page);
+            return NULL;
+        }
+
+        header_bytes = readbuf_headers(&buffer, &conn, err, err_size);
+        if (header_bytes < 0) {
+            conn_close(&conn);
+            free(page);
+            return NULL;
+        }
+        if ((size_t)header_bytes >= sizeof(header_block)) {
+            snprintf(err, err_size, "response headers too large");
+            conn_close(&conn);
+            free(page);
+            return NULL;
+        }
+        memcpy(header_block, buffer.data + buffer.start, (size_t)header_bytes);
+        buffer.start += (size_t)header_bytes;
+        if (response_head_parse(header_block, (size_t)header_bytes, &status,
+                                location, sizeof(location)) != 0) {
+            snprintf(err, err_size, "unexpected response");
+            conn_close(&conn);
+            free(page);
+            return NULL;
+        }
+        if ((status == 301 || status == 302 || status == 303 ||
+             status == 307 || status == 308) && location[0] != '\0') {
+            rnsf_url next;
+
+            conn_close(&conn);
+            redirects++;
+            if (redirects > RNSF_MAX_REDIRECTS) {
+                snprintf(err, err_size, "too many redirects");
+                free(page);
+                return NULL;
+            }
+            if (resolve_location(&url, location, &next, err, err_size) != 0) {
+                free(page);
+                return NULL;
+            }
+            url = next;
+            continue;
+        }
+
+        if (status < 200 || status >= 300) {
+            conn_close(&conn);
+            if (status == 401 || status == 403) {
+                snprintf(err, err_size,
+                         "listing page returned HTTP %d (Cloudflare challenge or blocked); open the page in a browser or use the direct file link",
+                         status);
+            } else {
+                snprintf(err, err_size, "listing page returned HTTP %d",
+                         status);
+            }
+            free(page);
+            return NULL;
+        }
+
+        for (;;) {
+            if (buffer.start < buffer.end) {
+                size_t take = buffer.end - buffer.start;
+
+                if (used + take > RNSF_PAGE_MAX) {
+                    take = RNSF_PAGE_MAX - used;
+                }
+                if (take > 0) {
+                    memcpy(page + used, buffer.data + buffer.start, take);
+                    used += take;
+                    buffer.start += take;
+                }
+                if (used == RNSF_PAGE_MAX) {
+                    break;
+                }
+                continue;
+            }
+            buffer.start = 0;
+            buffer.end = 0;
+            {
+                ssize_t count = conn_read(&conn, buffer.data,
+                                          sizeof(buffer.data), err, err_size);
+                if (count == -2) {
+                    snprintf(err, err_size, "read timed out");
+                    conn_close(&conn);
+                    free(page);
+                    return NULL;
+                }
+                if (count <= 0) {
+                    break;
+                }
+                buffer.end = (size_t)count;
+            }
+        }
+        conn_close(&conn);
+        page[used] = '\0';
+        return page;
+    }
+}
+
 static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
                             char *note, size_t note_size, int *canceled)
 {
     rnsf_url url;
-    rnsf_url original;
+    rnsf_url page_url;
+    char link[RNSF_DOWNLOAD_URL_MAX];
+    int page_resolvable = 0;
+    int refreshes = 0;
     rnsf_conn conn;
     rnsf_readbuf buffer;
     char header_block[RNSF_HEADER_BUFFER];
@@ -1475,7 +1875,31 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     if (parse_url(job->url, &url, err, err_size) != 0) {
         return RNSF_JOB_ERROR;
     }
-    original = url;
+    page_url = url;
+
+    /*
+     * A URL without an archive extension is treated as a listing page and
+     * resolved to the direct file link it points at. The job keeps the page
+     * URL, so a restored or retried job always resolves a fresh signature.
+     */
+    if (url_points_to_listing(&url)) {
+        char *page = fetch_page(job, &url, err, err_size, note, note_size,
+                                canceled);
+
+        if (page == NULL) {
+            return *canceled ? RNSF_JOB_CANCELED : RNSF_JOB_ERROR;
+        }
+        if (!page_file_link(page, link, sizeof(link))) {
+            free(page);
+            snprintf(err, err_size, "no file link found on the listing page");
+            return RNSF_JOB_ERROR;
+        }
+        free(page);
+        if (parse_url(link, &url, err, err_size) != 0) {
+            return RNSF_JOB_ERROR;
+        }
+        page_resolvable = 1;
+    }
 
     /*
      * Decide the destination before connecting. A job restored from the
@@ -1487,7 +1911,7 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
         char name[RNSF_DOWNLOAD_NAME_MAX];
 
         if (job->filename[0] == '\0') {
-            derive_filename(job->url, &original, name, sizeof(name));
+            derive_filename(job->url, &url, name, sizeof(name));
             snprintf(job->filename, sizeof(job->filename), "%s", name);
         }
 
@@ -1744,8 +2168,51 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
             return RNSF_JOB_ERROR;
         }
 
+        /*
+         * A refused file link usually means its signature expired. The
+         * listing page is still valid, so resolve it again and retry with the
+         * fresh link, keeping any staged bytes for a Range resume.
+         */
+        if ((status == 401 || status == 403 || status == 404 || status == 410) &&
+            page_resolvable && refreshes < 2) {
+            char *page;
+            int found = 0;
+
+            conn_close(&conn);
+            page = fetch_page(job, &page_url, err, err_size, note, note_size,
+                              canceled);
+            if (*canceled) {
+                free(page);
+                return RNSF_JOB_CANCELED;
+            }
+            if (page != NULL) {
+                found = page_file_link(page, link, sizeof(link));
+                free(page);
+            }
+            if (found && parse_url(link, &url, err, err_size) == 0) {
+                refreshes++;
+                continue;
+            }
+            /* Nothing usable on the page: fall through to the status error. */
+        }
+
         if (status < 200 || status >= 300) {
-            snprintf(err, err_size, "server returned HTTP %d", status);
+            /*
+             * Signed file links expire; the host then answers 401/403 even
+             * though the request is well formed. The only fix is a fresh link
+             * from the listing page, so say that instead of "HTTP 403".
+             */
+            if (status == 401 || status == 403) {
+                snprintf(err, err_size,
+                         "server returned HTTP %d: link refused (signed links expire; re-resolve it from the listing)",
+                         status);
+            } else if (status == 404 || status == 410) {
+                snprintf(err, err_size,
+                         "server returned HTTP %d: file not on the host (re-resolve it from the listing)",
+                         status);
+            } else {
+                snprintf(err, err_size, "server returned HTTP %d", status);
+            }
             conn_close(&conn);
             return RNSF_JOB_ERROR;
         }

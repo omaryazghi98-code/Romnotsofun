@@ -12,7 +12,7 @@ The Store reads this file directly; the server passes it through untouched.
 | `version` | integer? | format version, currently `1` |
 | `items` | array | catalog entries |
 | `items[].title` | string | **required** display title |
-| `items[].url` | string? | optional direct file URL; only present for user-authorized downloads |
+| `items[].url` | string? | optional direct file URL, or a RomsFun listing/download page the engine resolves to a fresh file link; only present for user-authorized downloads |
 | `items[].source_url` | string? | source listing/reference URL for metadata-only cards |
 | `items[].source` | string? | metadata provider label |
 | `items[].ownership_verified` | boolean? | user-maintained ownership flag; imported records default to `false` |
