@@ -163,6 +163,20 @@ static void set_timeout(int fd)
 #endif
 }
 
+/*
+ * The 16 KB userspace read buffer is not the throughput limit; the TCP receive
+ * window is. On a high-latency path (a console fetching from a host on another
+ * continent) the default window can hold a transfer to a few hundred KB/s.
+ * Enlarge the socket buffers *before* connect so the handshake negotiates a
+ * window scale large enough for the bandwidth-delay product.
+ */
+static void set_socket_buffers(int fd)
+{
+    int size = 4 * 1024 * 1024;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
+}
+
 /* ------------------------------------------------------------------ */
 /* Optional HTTP proxy pool for download traffic                       */
 /* ------------------------------------------------------------------ */
@@ -1275,6 +1289,7 @@ static int open_socket(const char *host, const char *port,
         if (fd < 0) {
             continue;
         }
+        set_socket_buffers(fd);
         if (connect_timeout(fd, current->ai_addr, current->ai_addrlen) == 0) {
             break;
         }
