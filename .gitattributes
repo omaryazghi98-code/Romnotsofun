@@ -1,0 +1,2 @@
+# Keep the dashboard markup LF so src/web_ui.h regenerates identically.
+ui/index.html text eol=lf

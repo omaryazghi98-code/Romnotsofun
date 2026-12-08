@@ -26,7 +26,13 @@
     .downloads-toolbar{display:grid;grid-template-columns:1fr auto;gap:10px;margin-bottom:12px}
     .downloads-toolbar input{min-width:0;background:#0f141d;border:1px solid var(--line);border-radius:10px;color:var(--text);padding:10px 12px;font:inherit;font-size:14px}
     .downloads-toolbar button{border:1px solid #74304b;background:#281622;color:#ff8eb1;font-weight:700;border-radius:10px;padding:10px 16px;cursor:pointer}
-    @media(max-width:850px){.shell{grid-template-columns:1fr}.sidebar{padding:16px 18px;border-right:0;border-bottom:1px solid var(--line)}.brand{padding:0 4px 14px}.side-note,.nav-label{display:none}.nav{display:flex;overflow:auto}.nav button{width:auto;white-space:nowrap;padding:9px 12px}.sidebar{padding-bottom:14px}main{padding-top:22px}.topbar{margin-bottom:30px}.split{grid-template-columns:1fr}.dl-form{grid-template-columns:1fr}.store-bar{grid-template-columns:1fr}}
+    .proxy-bar{display:grid;grid-template-columns:1fr auto auto;gap:10px;margin:0 0 12px}
+    .proxy-bar input{min-width:0;background:#0f141d;border:1px solid var(--line);border-radius:10px;color:var(--text);padding:10px 12px;font:inherit;font-size:13px}
+    .proxy-bar input:focus{outline:none;border-color:#7e2d4c}
+    .proxy-bar button{border:1px solid var(--line);background:var(--panel2);border-radius:10px;padding:10px 14px;font-size:12px;cursor:pointer}
+    .proxy-bar button:hover{background:#30202a}
+    .proxy-meta{font-size:11px;color:var(--muted);margin:-4px 0 14px;overflow-wrap:anywhere}
+    @media(max-width:850px){.shell{grid-template-columns:1fr}.sidebar{padding:16px 18px;border-right:0;border-bottom:1px solid var(--line)}.brand{padding:0 4px 14px}.side-note,.nav-label{display:none}.nav{display:flex;overflow:auto}.nav button{width:auto;white-space:nowrap;padding:9px 12px}.sidebar{padding-bottom:14px}main{padding-top:22px}.topbar{margin-bottom:30px}.split{grid-template-columns:1fr}.dl-form{grid-template-columns:1fr}.proxy-bar{grid-template-columns:1fr}.store-bar{grid-template-columns:1fr}}
     @media(max-width:560px){.stats{grid-template-columns:1fr}.topbar{align-items:flex-start}.topbar-right{flex-direction:column;align-items:flex-end}.hero h1{font-size:36px}.stat{padding:14px 16px}.stat .value{font-size:24px}}
   </style>
 </head>
@@ -81,6 +87,12 @@
             <input id="dl-name" type="text" maxlength="127" placeholder="Filename (optional)" aria-label="Filename">
             <button type="submit">Download</button>
           </form>
+          <div class="proxy-bar">
+            <input id="dl-proxy" type="text" autocomplete="off" spellcheck="false" placeholder="Optional HTTP proxy pool: http://user:pass@host:port, http://host2:8080" aria-label="Download proxy pool">
+            <button type="button" id="dl-proxy-apply">Apply proxy</button>
+            <button type="button" id="dl-proxy-clear">Direct</button>
+          </div>
+          <div class="proxy-meta" id="dl-proxy-meta">Downloads connect directly. If RomsFun limits your IP, enter a VPN/residential HTTP proxy — each download uses one proxy entry for its whole run.</div>
           <div class="dl-meta" id="dl-meta">Contacting the download engine…</div>
           <div class="dl-list" id="dl-list"></div>
         </div>
@@ -692,6 +704,62 @@
     document.getElementById('downloads-files-scan').addEventListener('click', scanDownloadsFiles);
     document.getElementById('downloads-files-search').addEventListener('input', renderDownloadsFiles);
     loadArchiveJobs();
+
+    // ---- Download proxy pool ----
+    function proxySummary(data) {
+      const proxies = (data && Array.isArray(data.proxies)) ? data.proxies : [];
+      if (!proxies.length) return 'Direct connection · no proxy configured.';
+      return proxies.length + ' proxy endpoint(s), one per download · ' +
+        proxies.map((item) => (item.host || '?') + ':' + (item.port || '?') +
+          (item.auth ? ' (auth)' : '')).join(', ');
+    }
+    async function loadProxy() {
+      const meta = document.getElementById('dl-proxy-meta');
+      if (!meta) return;
+      try {
+        const response = await fetch('/api/downloads/proxy', { cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        meta.textContent = proxySummary(await response.json());
+      } catch (error) {
+        meta.textContent = 'Download proxy status unavailable.';
+      }
+    }
+    async function applyProxy(spec) {
+      const meta = document.getElementById('dl-proxy-meta');
+      const applyButton = document.getElementById('dl-proxy-apply');
+      const clearButton = document.getElementById('dl-proxy-clear');
+      if (applyButton) applyButton.disabled = true;
+      if (clearButton) clearButton.disabled = true;
+      try {
+        const response = await fetch('/api/downloads/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ proxy: spec })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+        if (meta) meta.textContent = proxySummary(data);
+        const input = document.getElementById('dl-proxy');
+        if (input) input.value = '';
+      } catch (error) {
+        if (meta) meta.textContent = error.message || 'Could not update the proxy.';
+      } finally {
+        if (applyButton) applyButton.disabled = false;
+        if (clearButton) clearButton.disabled = false;
+      }
+    }
+    document.getElementById('dl-proxy-apply').addEventListener('click', () => {
+      const input = document.getElementById('dl-proxy');
+      const spec = input ? input.value.trim() : '';
+      if (!spec) {
+        const meta = document.getElementById('dl-proxy-meta');
+        if (meta) meta.textContent = 'Paste an http://host:port proxy first.';
+        return;
+      }
+      applyProxy(spec);
+    });
+    document.getElementById('dl-proxy-clear').addEventListener('click', () => applyProxy(''));
+    loadProxy();
 
     // ---- Shared: queue a download through the engine ----
     async function queueDownload(url, filename) {

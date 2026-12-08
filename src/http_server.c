@@ -331,17 +331,19 @@ static int json_get_string(const char *body, const char *key,
 
 static void handle_health(int client)
 {
-    char buffer[512];
+    char buffer[768];
     string_builder sb;
 
     sb_init(&sb, buffer, sizeof(buffer));
     sb_appendf(&sb,
                "{\"name\":\"%s\",\"version\":\"%s\",\"build_commit\":\"%s\","
                "\"status\":\"ok\",\"mode\":\"ps5-local-service\",\"downloads\":%s,\"https\":%s,"
+               "\"proxy\":%d,"
                "\"library_scanner\":true,\"archive_engine\":%s,\"archive_worker\":%s,\"single_instance_handover\":true}",
                RNSF_APP_NAME, RNSF_VERSION, RNSF_BUILD_COMMIT,
                rnsf_downloads_available() ? "true" : "false",
                rnsf_downloads_https_supported() ? "true" : "false",
+               rnsf_downloads_proxy_count(),
                rnsf_archive_available() ? "true" : "false",
                rnsf_archive_worker_started() ? "true" : "false");
     if (sb.overflow) {
@@ -388,6 +390,63 @@ static void handle_list(int client)
     }
     respond_json(client, 200, "OK", sb.data);
     free(buffer);
+}
+
+static void handle_proxy_get(int client)
+{
+    char buffer[4096];
+    string_builder sb;
+    int count = rnsf_downloads_proxy_count();
+    int first = 1;
+
+    sb_init(&sb, buffer, sizeof(buffer));
+    sb_appendf(&sb, "{\"count\":%d,\"proxies\":[", count);
+    for (int i = 0; i < count; i++) {
+        char host[RNSF_PROXY_HOST_MAX];
+        char port[8];
+        int has_auth = 0;
+        if (rnsf_downloads_proxy_get(i, host, sizeof(host), port, sizeof(port),
+                                     &has_auth) != 0) {
+            continue;
+        }
+        if (!first) {
+            sb_appendf(&sb, ",");
+        }
+        first = 0;
+        sb_appendf(&sb, "{\"host\":");
+        sb_json_string(&sb, host);
+        sb_appendf(&sb, ",\"port\":");
+        sb_json_string(&sb, port);
+        sb_appendf(&sb, ",\"auth\":%s}", has_auth ? "true" : "false");
+    }
+    sb_appendf(&sb, "]}");
+    if (sb.overflow) {
+        respond_text(client, 500, "Internal Server Error",
+                     "proxy response too large\n");
+        return;
+    }
+    respond_json(client, 200, "OK", sb.data);
+}
+
+static void handle_proxy_set(int client, const char *body, size_t body_length)
+{
+    char spec[4096];
+    char error[RNSF_DOWNLOAD_ERR_MAX];
+    int present = 0;
+
+    (void)body_length;
+    spec[0] = '\0';
+    if (json_get_string(body, "proxy", spec, sizeof(spec), &present) != 0 ||
+        !present) {
+        respond_error(client, 400, "Bad Request",
+                      "a proxy field is required (use an empty string for direct downloads)");
+        return;
+    }
+    if (rnsf_downloads_set_proxy(spec, error, sizeof(error)) != 0) {
+        respond_error(client, 400, "Bad Request", error);
+        return;
+    }
+    handle_proxy_get(client);
 }
 
 static void handle_start(int client, const char *body, size_t body_length)
@@ -1151,6 +1210,20 @@ static void serve_client(int client)
             handle_archive_cancel(client, id);
             return;
         }
+    }
+
+    if (strcmp(path, "/api/downloads/proxy") == 0) {
+        if (strcmp(method, "GET") == 0) {
+            handle_proxy_get(client);
+            return;
+        }
+        if (strcmp(method, "POST") == 0) {
+            handle_proxy_set(client, body, body_length);
+            return;
+        }
+        respond_text(client, 405, "Method Not Allowed",
+                     "Use GET to read or POST to set the download proxy.\n");
+        return;
     }
 
     if (strcmp(path, "/api/downloads") == 0) {

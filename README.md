@@ -24,6 +24,9 @@ browser) and fetched files are written straight to console storage.
   - background worker thread with a job queue, progress and cancellation
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
+  - **optional HTTP proxy pool** for downloads: authenticated `http://` proxies,
+    `CONNECT` for HTTPS, up to 8 entries pinned per download and persisted
+    locally; see [Download proxy](docs/DOWNLOAD_PROXY.md)
   - **resumable transfers**: an interrupted download continues from the staged
     `.part` with an HTTP `Range` request instead of starting over
   - **durable job journal**: the queue and each job's staged file name are

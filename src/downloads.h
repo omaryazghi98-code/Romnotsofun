@@ -10,6 +10,9 @@
 #define RNSF_DOWNLOAD_NAME_MAX 128
 #define RNSF_DOWNLOAD_ERR_MAX 192
 #define RNSF_DOWNLOAD_NOTE_MAX 160
+#define RNSF_PROXY_MAX_ENTRIES 8
+#define RNSF_PROXY_HOST_MAX 256
+#define RNSF_PROXY_AUTH_MAX 344 /* base64 of "user:password" up to 255 bytes */
 
 typedef enum {
     RNSF_DL_NONE = 0,
@@ -55,6 +58,33 @@ const char *rnsf_downloads_root(void);
 
 /* Whether this build can fetch https:// URLs. */
 bool rnsf_downloads_https_supported(void);
+
+/*
+ * Configure the HTTP proxy (or proxy pool) used for download traffic.
+ *
+ * `spec` is a comma- or newline-separated list of up to RNSF_PROXY_MAX_ENTRIES
+ * entries, each of the form `http://[user:password@]host:port` (a bare
+ * `host:port` also works). Each download is assigned one entry for its whole
+ * lifetime, so a pool spreads jobs across several egress IPs while keeping a
+ * single job's page resolution and file fetch on the same IP.
+ *
+ * An empty string, "none", "off" or "direct" clears the proxy and makes the
+ * console connect directly. Returns 0 on success, -1 with a message in `err`.
+ * The setting is persisted next to the job journal and also honours the
+ * RNSF_DOWNLOAD_PROXY / RNSF_PROXY_LIST environment variables at startup.
+ */
+int rnsf_downloads_set_proxy(const char *spec, char *err, size_t err_size);
+
+/* Number of configured proxy entries (0 means direct connections). */
+int rnsf_downloads_proxy_count(void);
+
+/*
+ * Read one configured proxy for display. Credentials are never returned;
+ * `has_auth` reports whether the entry carries Proxy-Authorization.
+ * Returns 0 on success, -1 for an out-of-range index.
+ */
+int rnsf_downloads_proxy_get(int index, char *host, size_t host_cap,
+                             char *port, size_t port_cap, int *has_auth);
 
 /*
  * Queue a download. `filename` may be NULL or empty; a name is then derived

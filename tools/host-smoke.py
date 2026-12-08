@@ -10,9 +10,12 @@ certificate verification behaviour against a local TLS origin.
 from __future__ import annotations
 
 import io
+import base64
 import json
 import os
+import select
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -29,6 +32,10 @@ PAYLOAD = bytes(range(256)) * 40  # 10240 deterministic bytes
 SLOW_TOTAL = 5_000_000
 RANGES: list[tuple[str, str | None]] = []
 RANGES_LOCK = threading.Lock()
+PROXY_SEEN: list[tuple[str, str]] = []
+PROXY_LOCK = threading.Lock()
+PROXY_CREDENTIALS = base64.b64encode(b"testuser:testpass").decode("ascii")
+NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _archive_buffer = io.BytesIO()
 with zipfile.ZipFile(_archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as _archive:
     _archive.writestr("from-download/extracted.txt", "download-to-extract works")
@@ -170,6 +177,101 @@ class OriginHandler(BaseHTTPRequestHandler):
                 self._send_body(404, b"not found\n", [])
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
+
+
+class ProxyHandler(BaseHTTPRequestHandler):
+    """Minimal authenticated HTTP proxy: absolute-form GET + CONNECT tunnel."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args):  # noqa: D102 - silence the test proxy
+        pass
+
+    def _authorized(self) -> bool:
+        header = self.headers.get("Proxy-Authorization", "")
+        return header == "Basic " + PROXY_CREDENTIALS
+
+    def _reject(self, status: int, reason: str) -> None:
+        self.send_response(status, reason)
+        if status == 407:
+            self.send_header("Proxy-Authenticate", 'Basic realm="rnsf-test"')
+        body = reason.encode("ascii")
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
+
+    def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+        if not self._authorized():
+            self._reject(407, "proxy authentication required")
+            return
+        with PROXY_LOCK:
+            PROXY_SEEN.append(("GET", self.path))
+        if not self.path.startswith("http://"):
+            self._reject(400, "proxy expects an absolute http:// URL")
+            return
+        try:
+            with NO_PROXY_OPENER.open(self.path, timeout=15) as upstream:
+                body = upstream.read()
+                self.send_response(upstream.status)
+                for key, value in upstream.headers.items():
+                    if key.lower() not in ("transfer-encoding", "connection",
+                                           "content-length"):
+                        self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+        except Exception:  # noqa: BLE001 - test helper reports a plain 502
+            try:
+                self._reject(502, "upstream fetch failed")
+            except OSError:
+                pass
+            return
+        self.close_connection = True
+
+    def do_CONNECT(self) -> None:  # noqa: N802 - stdlib naming
+        if not self._authorized():
+            self._reject(407, "proxy authentication required")
+            return
+        with PROXY_LOCK:
+            PROXY_SEEN.append(("CONNECT", self.path))
+        host, _, port_text = self.path.rpartition(":")
+        try:
+            upstream = socket.create_connection((host, int(port_text)), timeout=15)
+        except (OSError, ValueError):
+            self._reject(502, "cannot reach tunnel target")
+            return
+        try:
+            self.send_response(200, "Connection Established")
+            self.send_header("Proxy-Agent", "rnsf-test-proxy")
+            self.end_headers()
+            self.wfile.flush()
+            sockets = [self.connection, upstream]
+            while True:
+                ready, _, _ = select.select(sockets, [], [], 30)
+                if not ready:
+                    return
+                for current in ready:
+                    chunk = current.recv(65536)
+                    if not chunk:
+                        return
+                    target = upstream if current is self.connection else self.connection
+                    target.sendall(chunk)
+        except OSError:
+            pass
+        finally:
+            upstream.close()
+            self.close_connection = True
+
+
+def start_proxy() -> tuple[ThreadingHTTPServer, int]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
 
 
 def start_origin() -> tuple[ThreadingHTTPServer, int, int, Path | None]:
@@ -745,6 +847,88 @@ def phase_kill_resume(download_root: Path, http_port: int) -> None:
         app.stop()
 
 
+def phase_proxy(http_port: int, https_port: int, cert_dir: Path | None,
+                tls_capable: bool, proxy_port: int) -> None:
+    """Downloads use an authenticated HTTP proxy (GET and CONNECT) and persist."""
+    base = "http://127.0.0.1:7070"
+    origin = f"http://127.0.0.1:{http_port}"
+    download_root = Path(tempfile.mkdtemp(prefix="rnsf-proxy-dl-"))
+    env = ({"RNSF_CA_BUNDLE": str(cert_dir / "ca.pem")}
+           if tls_capable and cert_dir is not None else {})
+    spec = f"http://testuser:testpass@127.0.0.1:{proxy_port}"
+    app = AppProcess(env, download_root)
+    try:
+        status, info = request_json(base + "/api/downloads/proxy",
+                                    method="POST", body={"proxy": spec})
+        assert status == 200, info
+        assert info["count"] == 1, info
+        assert info["proxies"][0]["host"] == "127.0.0.1", info
+        assert info["proxies"][0]["port"] == str(proxy_port), info
+        assert info["proxies"][0]["auth"] is True, info
+
+        # Unsupported or malformed specs are rejected without changing the pool.
+        assert expect_error(base + "/api/downloads/proxy", method="POST",
+                            body={"proxy": "socks5://127.0.0.1:1080"}) == 400
+        assert expect_error(base + "/api/downloads/proxy", method="POST",
+                            body={"proxy": "not-a-proxy"}) == 400
+        _, info = request_json(base + "/api/downloads/proxy")
+        assert info["count"] == 1, info
+
+        # Plain HTTP is forwarded in absolute-form with Proxy-Authorization.
+        with PROXY_LOCK:
+            PROXY_SEEN.clear()
+        job = start_download(base, origin + "/file.bin", filename="proxy-plain.bin")
+        job = wait_for_job(job["id"], {"done"}, timeout=20)
+        assert job["error"] is None, job
+        assert_payload(download_root / "proxy-plain.bin")
+        with PROXY_LOCK:
+            seen = list(PROXY_SEEN)
+        assert ("GET", f"http://127.0.0.1:{http_port}/file.bin") in seen, seen
+
+        # HTTPS is tunnelled through CONNECT, keeping certificate verification.
+        if tls_capable and https_port and cert_dir is not None:
+            with PROXY_LOCK:
+                PROXY_SEEN.clear()
+            job = start_download(base, f"https://127.0.0.1:{https_port}/file.bin",
+                                 filename="proxy-tls.bin")
+            job = wait_for_job(job["id"], {"done"}, timeout=20)
+            assert job["tls"] is True, job
+            assert_payload(download_root / "proxy-tls.bin")
+            with PROXY_LOCK:
+                seen = list(PROXY_SEEN)
+            assert ("CONNECT", f"127.0.0.1:{https_port}") in seen, seen
+
+            # A proxy that demands auth rejects an unauthenticated pool entry.
+            status, _ = request_json(
+                base + "/api/downloads/proxy", method="POST",
+                body={"proxy": f"127.0.0.1:{proxy_port}"},
+            )
+            assert status == 200
+            job = start_download(base, f"https://127.0.0.1:{https_port}/file.bin",
+                                 filename="proxy-noauth.bin")
+            job = wait_for_job(job["id"], {"error"}, timeout=20)
+            assert job["error"] and "407" in job["error"], job
+
+            # Restore the authenticated entry so the persistence check sees it.
+            status, info = request_json(base + "/api/downloads/proxy",
+                                        method="POST", body={"proxy": spec})
+            assert status == 200 and info["count"] == 1, info
+    finally:
+        app.stop()
+
+    # The proxy setting survives a payload restart.
+    app = AppProcess(env, download_root)
+    try:
+        _, info = request_json(base + "/api/downloads/proxy")
+        assert info["count"] == 1 and info["proxies"][0]["auth"] is True, info
+        status, info = request_json(base + "/api/downloads/proxy",
+                                    method="POST", body={"proxy": "direct"})
+        assert status == 200 and info["count"] == 0, info
+    finally:
+        app.stop()
+        shutil.rmtree(download_root, ignore_errors=True)
+
+
 def main() -> int:
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else "build/romnotsofun-host")
     if not binary.is_file():
@@ -752,6 +936,7 @@ def main() -> int:
         return 1
 
     origin_handle, http_port, https_port, cert_dir = start_origin()
+    proxy_handle, proxy_port = start_proxy()
     download_root = Path(tempfile.mkdtemp(prefix="rnsf-dl-"))
     (download_root / "pre-existing.zip").write_bytes(b"old archive must remain untouched")
     nested_downloads = download_root / "nested" / "folder"
@@ -882,10 +1067,14 @@ def main() -> int:
         print("phase I: listing page resolves a fresh file link")
         phase_listing_page(download_root, http_port)
 
+        print("phase J: authenticated download proxy (GET + CONNECT) and persistence")
+        phase_proxy(http_port, https_port, cert_dir, tls_capable, proxy_port)
+
         print("Host smoke test passed.")
         return 0
     finally:
         origin_handle.shutdown()
+        proxy_handle.shutdown()
         shutil.rmtree(download_root, ignore_errors=True)
         shutil.rmtree(catalog_dir, ignore_errors=True)
         shutil.rmtree(scan_root, ignore_errors=True)

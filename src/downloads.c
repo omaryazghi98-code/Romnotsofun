@@ -27,6 +27,7 @@
 #define RNSF_READ_BUFFER 16384
 #define RNSF_HEADER_BUFFER 16384
 #define RNSF_WORKER_IDLE_NS 50000000L
+#define RNSF_PROXY_SPEC_MAX 400
 
 typedef struct {
     int tls;
@@ -38,7 +39,16 @@ typedef struct {
 typedef struct {
     int fd;
     rnsf_tls *tls;
+    int proxy_plain;                  /* request must use absolute-form URI */
+    char proxy_auth[RNSF_PROXY_AUTH_MAX]; /* Proxy-Authorization value or "" */
 } rnsf_conn;
+
+typedef struct {
+    char spec[RNSF_PROXY_SPEC_MAX];   /* original spec, for persistence */
+    char host[RNSF_PROXY_HOST_MAX];
+    char port[8];
+    char auth_b64[RNSF_PROXY_AUTH_MAX]; /* "" when the proxy needs no auth */
+} rnsf_proxy_entry;
 
 typedef struct {
     char data[RNSF_READ_BUFFER];
@@ -53,12 +63,16 @@ typedef enum {
 } rnsf_job_result;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_proxy_lock = PTHREAD_MUTEX_INITIALIZER;
 static rnsf_dl_job g_jobs[RNSF_DOWNLOADS_MAX];
 static pthread_t g_worker;
 static int g_next_id = 1;
 static atomic_int g_ready = ATOMIC_VAR_INIT(0);
 static char g_root[512] = "downloads";
 static char g_journal_path[608];
+static char g_proxy_path[608];
+static rnsf_proxy_entry g_proxies[RNSF_PROXY_MAX_ENTRIES];
+static int g_proxy_count = 0;
 
 const char *rnsf_dl_state_name(rnsf_dl_state state)
 {
@@ -147,6 +161,440 @@ static void set_timeout(int fd)
         (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
     }
 #endif
+}
+
+/* ------------------------------------------------------------------ */
+/* Optional HTTP proxy pool for download traffic                       */
+/* ------------------------------------------------------------------ */
+
+static void proxy_trim(const char **text, size_t *length)
+{
+    while (*length > 0) {
+        char first = (*text)[0];
+        if (first != ' ' && first != '\t' && first != '\r' && first != '\n') {
+            break;
+        }
+        (*text)++;
+        (*length)--;
+    }
+    while (*length > 0) {
+        char last = (*text)[*length - 1];
+        if (last != ' ' && last != '\t' && last != '\r' && last != '\n') {
+            break;
+        }
+        (*length)--;
+    }
+}
+
+static int proxy_base64(const char *input, size_t length,
+                        char *output, size_t cap)
+{
+    static const char table[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t needed = 4 * ((length + 2) / 3);
+    size_t written = 0;
+
+    if (needed + 1 > cap) {
+        return -1;
+    }
+    for (size_t i = 0; i < length; i += 3) {
+        unsigned int value = (unsigned int)(unsigned char)input[i] << 16;
+        int have = 1;
+        if (i + 1 < length) {
+            value |= (unsigned int)(unsigned char)input[i + 1] << 8;
+            have++;
+        }
+        if (i + 2 < length) {
+            value |= (unsigned int)(unsigned char)input[i + 2];
+            have++;
+        }
+        output[written++] = table[(value >> 18) & 63];
+        output[written++] = table[(value >> 12) & 63];
+        output[written++] = have >= 2 ? table[(value >> 6) & 63] : '=';
+        output[written++] = have >= 3 ? table[value & 63] : '=';
+    }
+    output[written] = '\0';
+    return 0;
+}
+
+static int proxy_parse_entry(const char *text, size_t length,
+                             rnsf_proxy_entry *out,
+                             char *err, size_t err_size)
+{
+    const char *cursor = text;
+    const char *authority;
+    const char *credentials = NULL;
+    size_t credentials_length = 0;
+    size_t authority_length;
+    size_t host_length;
+    const char *port_start;
+    size_t port_length;
+    char credentials_text[256] = {0};
+
+    memset(out, 0, sizeof(*out));
+    proxy_trim(&cursor, &length);
+    if (length == 0) {
+        snprintf(err, err_size, "proxy entry is empty");
+        return -1;
+    }
+    if (length >= sizeof(out->spec)) {
+        snprintf(err, err_size, "proxy entry is too long");
+        return -1;
+    }
+
+    authority = cursor;
+    authority_length = length;
+    if (authority_length >= 7 && ascii_equal_ci(authority, "http://", 7)) {
+        authority += 7;
+        authority_length -= 7;
+    } else {
+        for (size_t i = 0; i + 3 <= authority_length && i < 16; i++) {
+            if (authority[i] == ':' && authority[i + 1] == '/' &&
+                authority[i + 2] == '/') {
+                snprintf(err, err_size,
+                         "only plain http:// proxies are supported");
+                return -1;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < authority_length; i++) {
+        if (authority[i] == '@') {
+            credentials = authority;
+            credentials_length = i;
+        }
+    }
+    if (credentials != NULL) {
+        if (credentials_length == 0) {
+            snprintf(err, err_size, "proxy credentials are empty");
+            return -1;
+        }
+        if (credentials_length >= sizeof(credentials_text)) {
+            snprintf(err, err_size, "proxy credentials are too long");
+            return -1;
+        }
+        memcpy(credentials_text, credentials, credentials_length);
+        credentials_text[credentials_length] = '\0';
+        for (size_t i = 0; i < credentials_length; i++) {
+            unsigned char c = (unsigned char)credentials_text[i];
+            if (c < 0x20 || c == 0x7f) {
+                snprintf(err, err_size,
+                         "proxy credentials contain a control character");
+                return -1;
+            }
+        }
+        if (proxy_base64(credentials_text, credentials_length,
+                         out->auth_b64, sizeof(out->auth_b64)) != 0) {
+            snprintf(err, err_size, "proxy credentials are too long");
+            return -1;
+        }
+        authority += credentials_length + 1;
+        authority_length -= credentials_length + 1;
+    }
+
+    if (authority_length == 0) {
+        snprintf(err, err_size, "proxy address is empty");
+        return -1;
+    }
+
+    if (authority[0] == '[') {
+        const char *close = (const char *)memchr(authority, ']', authority_length);
+        if (close == NULL) {
+            snprintf(err, err_size, "malformed IPv6 proxy address");
+            return -1;
+        }
+        host_length = (size_t)(close - authority - 1);
+        if (host_length == 0 || host_length >= sizeof(out->host)) {
+            snprintf(err, err_size, "proxy host is too long");
+            return -1;
+        }
+        memcpy(out->host, authority + 1, host_length);
+        out->host[host_length] = '\0';
+        if (close + 1 >= authority + authority_length || close[1] != ':') {
+            snprintf(err, err_size, "proxy address must include a port");
+            return -1;
+        }
+        port_start = close + 2;
+    } else {
+        const char *colon = (const char *)memchr(authority, ':', authority_length);
+        if (colon == NULL) {
+            snprintf(err, err_size, "proxy address must look like host:port");
+            return -1;
+        }
+        if (memchr(colon + 1, ':', (size_t)((authority + authority_length) -
+                                            (colon + 1))) != NULL) {
+            snprintf(err, err_size, "bracket IPv6 proxy addresses like [::1]:8080");
+            return -1;
+        }
+        host_length = (size_t)(colon - authority);
+        if (host_length == 0 || host_length >= sizeof(out->host)) {
+            snprintf(err, err_size, "proxy host is too long");
+            return -1;
+        }
+        memcpy(out->host, authority, host_length);
+        out->host[host_length] = '\0';
+        port_start = colon + 1;
+    }
+
+    for (size_t i = 0; i < host_length; i++) {
+        unsigned char c = (unsigned char)out->host[i];
+        if (c <= 0x20 || c == 0x7f || c == '/' || c == '\\') {
+            snprintf(err, err_size, "proxy host contains an invalid character");
+            return -1;
+        }
+    }
+
+    port_length = (size_t)((authority + authority_length) - port_start);
+    if (port_length == 0 || port_length >= sizeof(out->port)) {
+        snprintf(err, err_size, "proxy port is invalid");
+        return -1;
+    }
+    for (size_t i = 0; i < port_length; i++) {
+        if (port_start[i] < '0' || port_start[i] > '9') {
+            snprintf(err, err_size, "proxy port is invalid");
+            return -1;
+        }
+    }
+    memcpy(out->port, port_start, port_length);
+    out->port[port_length] = '\0';
+    {
+        long value = strtol(out->port, NULL, 10);
+        if (value <= 0 || value > 65535) {
+            snprintf(err, err_size, "proxy port is invalid");
+            return -1;
+        }
+    }
+
+    memcpy(out->spec, cursor, length);
+    out->spec[length] = '\0';
+
+    return 0;
+}
+
+static void proxy_save(void)
+{
+    char data[RNSF_PROXY_MAX_ENTRIES * (RNSF_PROXY_SPEC_MAX + 1) + 8];
+    char temporary[sizeof(g_proxy_path) + 8];
+    size_t used = 0;
+    int fd;
+    FILE *file;
+
+    if (g_proxy_path[0] == '\0') {
+        return;
+    }
+    pthread_mutex_lock(&g_proxy_lock);
+    for (int i = 0; i < g_proxy_count; i++) {
+        size_t length = strlen(g_proxies[i].spec);
+        if (used + length + 2 >= sizeof(data)) {
+            break;
+        }
+        memcpy(data + used, g_proxies[i].spec, length);
+        used += length;
+        data[used++] = '\n';
+    }
+    pthread_mutex_unlock(&g_proxy_lock);
+    data[used] = '\0';
+
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", g_proxy_path) >=
+        (int)sizeof(temporary)) {
+        return;
+    }
+    fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) {
+        return;
+    }
+    file = fdopen(fd, "wb");
+    if (file == NULL) {
+        close(fd);
+        return;
+    }
+    if ((used > 0 && fwrite(data, 1, used, file) != used) ||
+        fflush(file) != 0 || fsync(fileno(file)) != 0) {
+        (void)fclose(file);
+        (void)remove(temporary);
+        return;
+    }
+    if (fclose(file) != 0) {
+        (void)remove(temporary);
+        return;
+    }
+    (void)rename(temporary, g_proxy_path);
+}
+
+static int proxy_apply(const char *spec, int persist,
+                       char *err, size_t err_size)
+{
+    rnsf_proxy_entry parsed[RNSF_PROXY_MAX_ENTRIES] = {0};
+    const char *cursor = spec != NULL ? spec : "";
+    const char *whole = cursor;
+    size_t whole_length = strlen(cursor);
+    int count = 0;
+
+    if (err != NULL && err_size > 0) {
+        err[0] = '\0';
+    }
+    proxy_trim(&whole, &whole_length);
+    if (whole_length == 0 ||
+        (whole_length == 4 && ascii_equal_ci(whole, "none", 4)) ||
+        (whole_length == 3 && ascii_equal_ci(whole, "off", 3)) ||
+        (whole_length == 6 && ascii_equal_ci(whole, "direct", 6))) {
+        pthread_mutex_lock(&g_proxy_lock);
+        g_proxy_count = 0;
+        pthread_mutex_unlock(&g_proxy_lock);
+        if (persist) {
+            proxy_save();
+        }
+        return 0;
+    }
+
+    for (;;) {
+        const char *token = cursor;
+        size_t length;
+
+        while (*cursor != '\0' && *cursor != ',' &&
+               *cursor != '\n' && *cursor != '\r') {
+            cursor++;
+        }
+        length = (size_t)(cursor - token);
+        {
+            const char *trimmed = token;
+            proxy_trim(&trimmed, &length);
+            if (length > 0) {
+                if (count >= RNSF_PROXY_MAX_ENTRIES) {
+                    snprintf(err, err_size,
+                             "at most %d proxies are supported",
+                             RNSF_PROXY_MAX_ENTRIES);
+                    return -1;
+                }
+                if (proxy_parse_entry(trimmed, length, &parsed[count],
+                                      err, err_size) != 0) {
+                    return -1;
+                }
+                count++;
+            }
+        }
+        if (*cursor == '\0') {
+            break;
+        }
+        cursor++;
+    }
+
+    pthread_mutex_lock(&g_proxy_lock);
+    if (count > 0) {
+        memcpy(g_proxies, parsed, sizeof(parsed[0]) * (size_t)count);
+    }
+    g_proxy_count = count;
+    pthread_mutex_unlock(&g_proxy_lock);
+    if (persist) {
+        proxy_save();
+    }
+    return 0;
+}
+
+static void proxy_load_file(void)
+{
+    char buffer[4096];
+    char err[128];
+    ssize_t count;
+    int fd = open(g_proxy_path, O_RDONLY);
+
+    if (fd < 0) {
+        return;
+    }
+    count = read(fd, buffer, sizeof(buffer) - 1);
+    close(fd);
+    if (count <= 0) {
+        return;
+    }
+    buffer[count] = '\0';
+    (void)proxy_apply(buffer, 0, err, sizeof(err));
+}
+
+static void proxy_choose_path(void)
+{
+    size_t length = strlen(g_journal_path);
+    const char *slash = NULL;
+
+    if (length == 0 || length >= sizeof(g_proxy_path)) {
+        snprintf(g_proxy_path, sizeof(g_proxy_path), "proxy.conf");
+        return;
+    }
+    for (size_t i = 0; i < length; i++) {
+        if (g_journal_path[i] == '/') {
+            slash = g_journal_path + i;
+        }
+    }
+    if (slash != NULL) {
+        int directory_length = (int)(slash - g_journal_path);
+        snprintf(g_proxy_path, sizeof(g_proxy_path), "%.*s/proxy.conf",
+                 directory_length, g_journal_path);
+    } else {
+        snprintf(g_proxy_path, sizeof(g_proxy_path), "proxy.conf");
+    }
+}
+
+static void proxy_load_configured(void)
+{
+    const char *env = getenv("RNSF_DOWNLOAD_PROXY");
+    char err[128];
+
+    if (env == NULL || env[0] == '\0') {
+        env = getenv("RNSF_PROXY_LIST");
+    }
+    if (env != NULL && env[0] != '\0') {
+        if (proxy_apply(env, 1, err, sizeof(err)) == 0) {
+            return;
+        }
+    }
+    proxy_load_file();
+}
+
+int rnsf_downloads_set_proxy(const char *spec, char *err, size_t err_size)
+{
+    return proxy_apply(spec, 1, err, err_size);
+}
+
+int rnsf_downloads_proxy_count(void)
+{
+    int count;
+    pthread_mutex_lock(&g_proxy_lock);
+    count = g_proxy_count;
+    pthread_mutex_unlock(&g_proxy_lock);
+    return count;
+}
+
+int rnsf_downloads_proxy_get(int index, char *host, size_t host_cap,
+                             char *port, size_t port_cap, int *has_auth)
+{
+    int result = -1;
+
+    pthread_mutex_lock(&g_proxy_lock);
+    if (index >= 0 && index < g_proxy_count) {
+        snprintf(host, host_cap, "%s", g_proxies[index].host);
+        snprintf(port, port_cap, "%s", g_proxies[index].port);
+        if (has_auth != NULL) {
+            *has_auth = g_proxies[index].auth_b64[0] != '\0';
+        }
+        result = 0;
+    }
+    pthread_mutex_unlock(&g_proxy_lock);
+    return result;
+}
+
+/* Pick a stable proxy for one job (same egress IP for every retry/redirect). */
+static int proxy_pick(rnsf_proxy_entry *out, int job_id)
+{
+    int index;
+
+    pthread_mutex_lock(&g_proxy_lock);
+    if (g_proxy_count <= 0) {
+        pthread_mutex_unlock(&g_proxy_lock);
+        return 0;
+    }
+    index = job_id > 0 ? job_id % g_proxy_count : 0;
+    *out = g_proxies[index];
+    pthread_mutex_unlock(&g_proxy_lock);
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -803,7 +1251,8 @@ restore:
     return result;
 }
 
-static int open_connection(const rnsf_url *url, char *err, size_t err_size)
+static int open_socket(const char *host, const char *port,
+                       char *err, size_t err_size)
 {
     struct addrinfo hints;
     struct addrinfo *results = NULL;
@@ -815,7 +1264,7 @@ static int open_connection(const rnsf_url *url, char *err, size_t err_size)
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
 
-    gai = getaddrinfo(url->host, url->port, &hints, &results);
+    gai = getaddrinfo(host, port, &hints, &results);
     if (gai != 0) {
         snprintf(err, err_size, "cannot resolve host: %s", gai_strerror(gai));
         return -1;
@@ -835,11 +1284,16 @@ static int open_connection(const rnsf_url *url, char *err, size_t err_size)
     freeaddrinfo(results);
 
     if (fd < 0) {
-        snprintf(err, err_size, "cannot connect to %.150s:%.6s", url->host, url->port);
+        snprintf(err, err_size, "cannot connect to %.150s:%.6s", host, port);
         return -1;
     }
     set_timeout(fd);
     return fd;
+}
+
+static int open_connection(const rnsf_url *url, char *err, size_t err_size)
+{
+    return open_socket(url->host, url->port, err, err_size);
 }
 
 static void conn_close(rnsf_conn *conn)
@@ -854,15 +1308,38 @@ static void conn_close(rnsf_conn *conn)
     }
 }
 
-static int conn_open(rnsf_conn *conn, const rnsf_url *url,
+static int proxy_tunnel(rnsf_conn *conn, const rnsf_url *url,
+                        const rnsf_proxy_entry *proxy,
+                        char *err, size_t err_size);
+
+static int conn_open(rnsf_conn *conn, const rnsf_url *url, int job_id,
                      char *err, size_t err_size, char *note, size_t note_size)
 {
+    rnsf_proxy_entry proxy = {0};
+    int use_proxy;
+
     memset(conn, 0, sizeof(*conn));
     conn->fd = -1;
 
-    conn->fd = open_connection(url, err, err_size);
-    if (conn->fd < 0) {
-        return -1;
+    use_proxy = proxy_pick(&proxy, job_id);
+    if (use_proxy) {
+        conn->proxy_plain = url->tls ? 0 : 1;
+        memcpy(conn->proxy_auth, proxy.auth_b64, sizeof(conn->proxy_auth));
+        conn->fd = open_socket(proxy.host, proxy.port, err, err_size);
+        if (conn->fd < 0) {
+            snprintf(err, err_size, "cannot reach the download proxy %.150s:%.6s",
+                     proxy.host, proxy.port);
+            return -1;
+        }
+        if (url->tls && proxy_tunnel(conn, url, &proxy, err, err_size) != 0) {
+            conn_close(conn);
+            return -1;
+        }
+    } else {
+        conn->fd = open_connection(url, err, err_size);
+        if (conn->fd < 0) {
+            return -1;
+        }
     }
 
     if (url->tls) {
@@ -955,6 +1432,120 @@ static ssize_t conn_write_all(rnsf_conn *conn, const void *buffer, size_t length
         sent += (size_t)count;
     }
     return (ssize_t)sent;
+}
+
+/*
+ * Ask an HTTP proxy to open a tunnel to the TLS target, then return control so
+ * the caller can run its TLS handshake over the same socket. SNI and
+ * certificate checks still use the real target host, so HTTPS stays verified.
+ */
+static int proxy_tunnel(rnsf_conn *conn, const rnsf_url *url,
+                        const rnsf_proxy_entry *proxy,
+                        char *err, size_t err_size)
+{
+    char authority[300];
+    char request[900];
+    char response[4096];
+    size_t used = 0;
+    int written;
+    int terminated = 0;
+
+    if (strchr(url->host, ':') != NULL) {
+        written = snprintf(authority, sizeof(authority), "[%s]:%s",
+                           url->host, url->port);
+    } else {
+        written = snprintf(authority, sizeof(authority), "%s:%s",
+                           url->host, url->port);
+    }
+    if (written <= 0 || written >= (int)sizeof(authority)) {
+        snprintf(err, err_size, "proxy tunnel target is too long");
+        return -1;
+    }
+
+    if (proxy->auth_b64[0] != '\0') {
+        written = snprintf(request, sizeof(request),
+                           "CONNECT %s HTTP/1.1\r\n"
+                           "Host: %s\r\n"
+                           "Proxy-Connection: keep-alive\r\n"
+                           "Proxy-Authorization: Basic %s\r\n"
+                           "\r\n",
+                           authority, authority, proxy->auth_b64);
+    } else {
+        written = snprintf(request, sizeof(request),
+                           "CONNECT %s HTTP/1.1\r\n"
+                           "Host: %s\r\n"
+                           "Proxy-Connection: keep-alive\r\n"
+                           "\r\n",
+                           authority, authority);
+    }
+    if (written <= 0 || written >= (int)sizeof(request)) {
+        snprintf(err, err_size, "proxy request is too long");
+        return -1;
+    }
+    if (conn_write_all(conn, request, (size_t)written, err, err_size) < 0) {
+        if (err[0] == '\0') {
+            snprintf(err, err_size, "could not send the proxy CONNECT request");
+        }
+        return -1;
+    }
+
+    while (used + 1 < sizeof(response)) {
+        ssize_t count = conn_read(conn, response + used,
+                                  sizeof(response) - 1 - used,
+                                  err, err_size);
+        if (count == -2) {
+            snprintf(err, err_size, "proxy CONNECT timed out");
+            return -1;
+        }
+        if (count <= 0) {
+            if (err[0] == '\0') {
+                snprintf(err, err_size, "proxy closed the connection");
+            }
+            return -1;
+        }
+        used += (size_t)count;
+        response[used] = '\0';
+        if (strstr(response, "\r\n\r\n") != NULL ||
+            strstr(response, "\n\n") != NULL) {
+            terminated = 1;
+            break;
+        }
+    }
+    if (!terminated) {
+        snprintf(err, err_size, "proxy response is too large");
+        return -1;
+    }
+    if (strncmp(response, "HTTP/1.", 7) != 0) {
+        snprintf(err, err_size, "unexpected response from the download proxy");
+        return -1;
+    }
+    {
+        const char *space = strchr(response, ' ');
+        long status = space != NULL ? strtol(space + 1, NULL, 10) : 0;
+        if (status != 200) {
+            snprintf(err, err_size,
+                     "download proxy refused the tunnel (HTTP %ld)",
+                     status);
+            return -1;
+        }
+    }
+    /* A proxy must not send payload bytes before the TLS handshake begins. */
+    {
+        const char *end = strstr(response, "\r\n\r\n");
+        size_t header_length;
+        if (end == NULL) {
+            end = strstr(response, "\n\n");
+            header_length = end != NULL ? (size_t)(end - response) + 2 : used;
+        } else {
+            header_length = (size_t)(end - response) + 4;
+        }
+        if (header_length < used) {
+            snprintf(err, err_size,
+                     "download proxy sent data before the tunnel was ready");
+            return -1;
+        }
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1610,6 +2201,28 @@ static int format_host_header(const rnsf_url *url, char *out, size_t cap)
     return (written > 0 && written < (int)cap) ? 0 : -1;
 }
 
+/*
+ * Plain HTTP requests sent through a proxy use the absolute-form request
+ * target ("http://host/path"); direct requests and tunnelled HTTPS keep the
+ * usual origin-form path.
+ */
+static int proxy_request_target(const rnsf_conn *conn, const rnsf_url *url,
+                                char *out, size_t cap)
+{
+    char authority[300];
+    int written;
+
+    if (!conn->proxy_plain) {
+        written = snprintf(out, cap, "%s", url->target);
+        return (written > 0 && written < (int)cap) ? 0 : -1;
+    }
+    if (format_host_header(url, authority, sizeof(authority)) != 0) {
+        return -1;
+    }
+    written = snprintf(out, cap, "http://%s%s", authority, url->target);
+    return (written > 0 && written < (int)cap) ? 0 : -1;
+}
+
 /* Read a status code and a Location header from a raw header block. */
 static int response_head_parse(const char *block, size_t length, int *status,
                                char *location, size_t cap)
@@ -1699,7 +2312,9 @@ static char *fetch_page(rnsf_dl_job *job, const rnsf_url *start, char *err,
         char header_block[RNSF_HEADER_BUFFER];
         char location[RNSF_DOWNLOAD_URL_MAX];
         char host_header[300];
-        char request[1536];
+        char request_target[1536];
+        char proxy_header[RNSF_PROXY_AUTH_MAX + 40];
+        char request[2048];
         size_t used = 0;
         int status = 0;
         int written;
@@ -1710,7 +2325,7 @@ static char *fetch_page(rnsf_dl_job *job, const rnsf_url *start, char *err,
             free(page);
             return NULL;
         }
-        if (conn_open(&conn, &url, err, err_size, note, note_size) != 0) {
+        if (conn_open(&conn, &url, job->id, err, err_size, note, note_size) != 0) {
             free(page);
             return NULL;
         }
@@ -1721,20 +2336,28 @@ static char *fetch_page(rnsf_dl_job *job, const rnsf_url *start, char *err,
         }
 
         memset(&buffer, 0, sizeof(buffer));
-        if (format_host_header(&url, host_header, sizeof(host_header)) != 0) {
+        if (format_host_header(&url, host_header, sizeof(host_header)) != 0 ||
+            proxy_request_target(&conn, &url, request_target,
+                                 sizeof(request_target)) != 0) {
             snprintf(err, err_size, "request too long");
             conn_close(&conn);
             free(page);
             return NULL;
         }
+        proxy_header[0] = '\0';
+        if (conn.proxy_plain && conn.proxy_auth[0] != '\0') {
+            snprintf(proxy_header, sizeof(proxy_header),
+                     "Proxy-Authorization: Basic %s\r\n", conn.proxy_auth);
+        }
         written = snprintf(request, sizeof(request),
                            "GET %s HTTP/1.1\r\n"
                            "Host: %s\r\n"
+                           "%s"
                            "User-Agent: RomNotSoFun/0.2\r\n"
                            "Accept: text/html,application/xhtml+xml\r\n"
                            "Connection: close\r\n"
                            "\r\n",
-                           url.target, host_header);
+                           request_target, host_header, proxy_header);
         if (written <= 0 || written >= (int)sizeof(request)) {
             snprintf(err, err_size, "request too long");
             conn_close(&conn);
@@ -1977,7 +2600,7 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
             *canceled = 1;
             return RNSF_JOB_CANCELED;
         }
-        if (conn_open(&conn, &url, err, err_size, note, note_size) != 0) {
+        if (conn_open(&conn, &url, job->id, err, err_size, note, note_size) != 0) {
             return RNSF_JOB_ERROR;
         }
         if (url.tls) {
@@ -1989,12 +2612,12 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
         memset(&buffer, 0, sizeof(buffer));
 
         {
-            char request[1536];
+            char request[2048];
             char host_header[300];
+            char request_target[1536];
+            char proxy_header[RNSF_PROXY_AUTH_MAX + 40];
             char range_header[64];
             int written;
-            int include_port = (url.tls && strcmp(url.port, "443") != 0) ||
-                               (!url.tls && strcmp(url.port, "80") != 0);
 
             range_header[0] = '\0';
             if (resume_offset > 0) {
@@ -2002,31 +2625,30 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
                          "Range: bytes=%lld-\r\n", resume_offset);
             }
 
-            if (strchr(url.host, ':') != NULL) {
-                if (include_port) {
-                    snprintf(host_header, sizeof(host_header), "[%s]:%s",
-                             url.host, url.port);
-                } else {
-                    snprintf(host_header, sizeof(host_header), "[%s]", url.host);
-                }
-            } else {
-                if (include_port) {
-                    snprintf(host_header, sizeof(host_header), "%s:%s",
-                             url.host, url.port);
-                } else {
-                    snprintf(host_header, sizeof(host_header), "%s", url.host);
-                }
+            if (format_host_header(&url, host_header, sizeof(host_header)) != 0 ||
+                proxy_request_target(&conn, &url, request_target,
+                                     sizeof(request_target)) != 0) {
+                snprintf(err, err_size, "request too long");
+                conn_close(&conn);
+                return RNSF_JOB_ERROR;
+            }
+            proxy_header[0] = '\0';
+            if (conn.proxy_plain && conn.proxy_auth[0] != '\0') {
+                snprintf(proxy_header, sizeof(proxy_header),
+                         "Proxy-Authorization: Basic %s\r\n", conn.proxy_auth);
             }
 
             written = snprintf(request, sizeof(request),
                                "GET %s HTTP/1.1\r\n"
                                "Host: %s\r\n"
+                               "%s"
                                "User-Agent: RomNotSoFun/0.2\r\n"
                                "Accept: */*\r\n"
                                "%s"
                                "Connection: close\r\n"
                                "\r\n",
-                               url.target, host_header, range_header);
+                               request_target, host_header, proxy_header,
+                               range_header);
             if (written <= 0 || written >= (int)sizeof(request)) {
                 snprintf(err, err_size, "request too long");
                 conn_close(&conn);
@@ -2470,7 +3092,9 @@ int rnsf_downloads_init(void)
     }
 
     journal_choose_path();
+    proxy_choose_path();
     journal_load();
+    proxy_load_configured();
 
     if (pthread_create(&g_worker, NULL, worker_main, NULL) != 0) {
         atomic_store_explicit(&g_ready, 0, memory_order_release);
