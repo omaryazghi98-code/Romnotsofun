@@ -12,3 +12,5 @@ deps/
 downloads/
 /catalog.json
 /catalog.json.tmp
+/download-jobs.json
+/download-jobs.json.tmp

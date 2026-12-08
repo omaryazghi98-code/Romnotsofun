@@ -167,8 +167,9 @@ static void sb_job(string_builder *sb, const rnsf_dl_job *job)
     sb_json_string(sb, job->filename);
     sb_appendf(sb, ",\"url\":");
     sb_json_string(sb, job->url);
-    sb_appendf(sb, ",\"bytes_done\":%lld,\"bytes_total\":%lld,",
-               job->bytes_done, job->bytes_total);
+    sb_appendf(sb, ",\"bytes_done\":%lld,\"bytes_total\":%lld,"
+               "\"resumed_from\":%lld,",
+               job->bytes_done, job->bytes_total, job->resumed_from);
     if (job->tls < 0) {
         sb_appendf(sb, "\"tls\":null");
     } else {

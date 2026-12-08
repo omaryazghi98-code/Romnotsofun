@@ -58,6 +58,7 @@ static pthread_t g_worker;
 static int g_next_id = 1;
 static atomic_int g_ready = ATOMIC_VAR_INIT(0);
 static char g_root[512] = "downloads";
+static char g_journal_path[608];
 
 const char *rnsf_dl_state_name(rnsf_dl_state state)
 {
@@ -348,6 +349,414 @@ static void derive_filename(const char *url, const rnsf_url *parsed, char *outpu
         sanitize_filename(segment, output, cap);
     } else {
         snprintf(output, cap, "download.bin");
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Durable job journal                                                  */
+/* ------------------------------------------------------------------ */
+/*
+ * Jobs live in process memory, but the payload can be replaced or killed at
+ * any moment. A small versioned JSON journal next to the download root keeps
+ * the queue and each job's staged `.part` name on disk so a restarted payload
+ * can restore its jobs and continue an interrupted transfer with HTTP Range.
+ * Writes go through a temporary file and rename; callers hold g_lock.
+ */
+
+#define RNSF_JOURNAL_VERSION 1
+#define RNSF_JOURNAL_READ_MAX (256 * 1024)
+
+static void journal_write_string(FILE *file, const char *value)
+{
+    fputc('"', file);
+    for (const unsigned char *cursor = (const unsigned char *)value;
+         *cursor != '\0'; cursor++) {
+        switch (*cursor) {
+        case '"': (void)fputs("\\\"", file); break;
+        case '\\': (void)fputs("\\\\", file); break;
+        case '\n': (void)fputs("\\n", file); break;
+        case '\r': (void)fputs("\\r", file); break;
+        case '\t': (void)fputs("\\t", file); break;
+        default:
+            if (*cursor < 0x20) {
+                (void)fprintf(file, "\\u%04x", (unsigned int)*cursor);
+            } else {
+                (void)fputc((int)*cursor, file);
+            }
+            break;
+        }
+    }
+    fputc('"', file);
+}
+
+static void journal_save_locked(void)
+{
+    char temporary[sizeof(g_journal_path) + 8];
+    FILE *file;
+    int first = 1;
+
+    if (g_journal_path[0] == '\0') {
+        return;
+    }
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", g_journal_path) >=
+        (int)sizeof(temporary)) {
+        return;
+    }
+    file = fopen(temporary, "wb");
+    if (file == NULL) {
+        return;
+    }
+
+    (void)fprintf(file, "{\n  \"version\": %d,\n  \"next_id\": %d,\n  \"jobs\": [\n",
+                  RNSF_JOURNAL_VERSION, g_next_id);
+    for (int i = 0; i < RNSF_DOWNLOADS_MAX; i++) {
+        rnsf_dl_job *job = &g_jobs[i];
+        if (job->state == RNSF_DL_NONE) {
+            continue;
+        }
+        if (!first) {
+            (void)fputs(",\n", file);
+        }
+        first = 0;
+        (void)fprintf(file, "    {\"id\":%d,\"state\":", job->id);
+        journal_write_string(file, rnsf_dl_state_name(job->state));
+        (void)fputs(",\"url\":", file);
+        journal_write_string(file, job->url);
+        (void)fputs(",\"filename\":", file);
+        journal_write_string(file, job->filename);
+        (void)fputs(",\"part\":", file);
+        journal_write_string(file, job->part);
+        (void)fprintf(file,
+                      ",\"bytes_done\":%lld,\"bytes_total\":%lld,"
+                      "\"resumed_from\":%lld,\"tls\":%d,"
+                      "\"created_at\":%lld,\"finished_at\":%lld,",
+                      job->bytes_done, job->bytes_total, job->resumed_from,
+                      job->tls, (long long)job->created_at,
+                      (long long)job->finished_at);
+        (void)fputs("\"tls_note\":", file);
+        journal_write_string(file, job->tls_note);
+        (void)fputs(",\"error\":", file);
+        journal_write_string(file, job->error);
+        (void)fputc('}', file);
+    }
+    (void)fputs("\n  ]\n}\n", file);
+
+    if (fflush(file) != 0) {
+        (void)fclose(file);
+        (void)remove(temporary);
+        return;
+    }
+    (void)fsync(fileno(file));
+    if (fclose(file) != 0) {
+        (void)remove(temporary);
+        return;
+    }
+    (void)rename(temporary, g_journal_path);
+}
+
+static void journal_save(void)
+{
+    pthread_mutex_lock(&g_lock);
+    journal_save_locked();
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* Locate `"key"` in one serialized object and return the value start. */
+static const char *journal_value_for(const char *object, const char *key)
+{
+    char pattern[48];
+    const char *match;
+
+    if (snprintf(pattern, sizeof(pattern), "\"%s\"", key) >=
+        (int)sizeof(pattern)) {
+        return NULL;
+    }
+    match = strstr(object, pattern);
+    if (match == NULL) {
+        return NULL;
+    }
+    match += strlen(pattern);
+    while (*match == ' ' || *match == '\t') {
+        match++;
+    }
+    if (*match != ':') {
+        return NULL;
+    }
+    return match + 1;
+}
+
+static int journal_read_string(const char *object, const char *key,
+                               char *out, size_t cap, int *present)
+{
+    const char *value = journal_value_for(object, key);
+    size_t written = 0;
+
+    *present = 0;
+    out[0] = '\0';
+    if (value == NULL) {
+        return 0;
+    }
+    while (*value == ' ' || *value == '\t') {
+        value++;
+    }
+    if (strncmp(value, "null", 4) == 0) {
+        return 0;
+    }
+    if (*value != '"') {
+        return -1;
+    }
+    value++;
+    while (*value != '\0' && *value != '"') {
+        unsigned char decoded = (unsigned char)*value;
+        if (decoded == '\\') {
+            value++;
+            switch (*value) {
+            case '"': decoded = '"'; break;
+            case '\\': decoded = '\\'; break;
+            case '/': decoded = '/'; break;
+            case 'n': decoded = '\n'; break;
+            case 'r': decoded = '\r'; break;
+            case 't': decoded = '\t'; break;
+            case 'u':
+                if (hex_value(value[1]) < 0 || hex_value(value[2]) < 0 ||
+                    hex_value(value[3]) < 0 || hex_value(value[4]) < 0) {
+                    return -1;
+                }
+                decoded = (unsigned char)(hex_value(value[1]) * 16 +
+                                          hex_value(value[2]));
+                value += 4;
+                break;
+            case '\0':
+                return -1;
+            default:
+                return -1;
+            }
+        }
+        if (written + 1 >= cap) {
+            return -1;
+        }
+        out[written++] = (char)decoded;
+        value++;
+    }
+    if (*value != '"') {
+        return -1;
+    }
+    out[written] = '\0';
+    *present = 1;
+    return 0;
+}
+
+static int journal_read_number(const char *object, const char *key,
+                               long long *out, int *present)
+{
+    const char *value = journal_value_for(object, key);
+    char *end = NULL;
+    long long parsed;
+
+    *present = 0;
+    if (value == NULL) {
+        return 0;
+    }
+    while (*value == ' ' || *value == '\t') {
+        value++;
+    }
+    errno = 0;
+    parsed = strtoll(value, &end, 10);
+    if (errno != 0 || end == value) {
+        return -1;
+    }
+    *out = parsed;
+    *present = 1;
+    return 0;
+}
+
+static rnsf_dl_state journal_state_from_name(const char *name)
+{
+    if (strcmp(name, "queued") == 0) return RNSF_DL_QUEUED;
+    if (strcmp(name, "running") == 0) return RNSF_DL_QUEUED;
+    if (strcmp(name, "done") == 0) return RNSF_DL_DONE;
+    if (strcmp(name, "error") == 0) return RNSF_DL_ERROR;
+    if (strcmp(name, "canceled") == 0) return RNSF_DL_CANCELED;
+    return RNSF_DL_NONE;
+}
+
+static void journal_load(void)
+{
+    FILE *file;
+    char *data;
+    size_t length;
+    char *cursor;
+    int max_id = 0;
+    long long stored_next_id = 0;
+    int present = 0;
+
+    if (g_journal_path[0] == '\0') {
+        return;
+    }
+    file = fopen(g_journal_path, "rb");
+    if (file == NULL) {
+        return;
+    }
+    data = (char *)malloc(RNSF_JOURNAL_READ_MAX + 1);
+    if (data == NULL) {
+        (void)fclose(file);
+        return;
+    }
+    length = fread(data, 1, RNSF_JOURNAL_READ_MAX, file);
+    data[length] = '\0';
+    (void)fclose(file);
+
+    if (journal_read_number(data, "next_id", &stored_next_id, &present) != 0 ||
+        !present) {
+        stored_next_id = 0;
+    }
+
+    /* Each job is a single line object with no nested braces. */
+    cursor = data;
+    while ((cursor = strchr(cursor, '{')) != NULL) {
+        char *end = strchr(cursor, '}');
+        char saved;
+        char url[RNSF_DOWNLOAD_URL_MAX];
+        char name[RNSF_DOWNLOAD_NAME_MAX];
+        char state_name[24];
+        char part[RNSF_DOWNLOAD_NAME_MAX + 8];
+        char note[RNSF_DOWNLOAD_NOTE_MAX];
+        char error[RNSF_DOWNLOAD_ERR_MAX];
+        long long id = 0;
+        long long bytes_done = 0;
+        long long bytes_total = -1;
+        long long resumed_from = 0;
+        long long tls = -1;
+        long long created_at = 0;
+        long long finished_at = 0;
+        int ok = 1;
+        int has = 0;
+        rnsf_dl_job *job;
+        rnsf_url parsed;
+        char parse_error[RNSF_DOWNLOAD_ERR_MAX];
+        int slot = -1;
+
+        if (end == NULL) {
+            break;
+        }
+        saved = end[1];
+        end[1] = '\0';
+
+        if (journal_read_number(cursor, "id", &id, &has) != 0 || !has ||
+            id < 1 || id > 1000000000LL) {
+            ok = 0;
+        }
+        if (ok && (journal_read_string(cursor, "state", state_name,
+                                       sizeof(state_name), &has) != 0 || !has)) {
+            ok = 0;
+        }
+        if (ok && (journal_read_string(cursor, "url", url, sizeof(url), &has) != 0 ||
+                   !has || url[0] == '\0')) {
+            ok = 0;
+        }
+        if (ok && (journal_read_string(cursor, "filename", name, sizeof(name),
+                                       &has) != 0 || !has)) {
+            ok = 0;
+        }
+        if (ok) {
+            (void)journal_read_string(cursor, "part", part, sizeof(part), &has);
+            if (!has) {
+                part[0] = '\0';
+            }
+            (void)journal_read_string(cursor, "tls_note", note, sizeof(note), &has);
+            if (!has) {
+                note[0] = '\0';
+            }
+            (void)journal_read_string(cursor, "error", error, sizeof(error), &has);
+            if (!has) {
+                error[0] = '\0';
+            }
+            (void)journal_read_number(cursor, "bytes_done", &bytes_done, &has);
+            (void)journal_read_number(cursor, "bytes_total", &bytes_total, &has);
+            (void)journal_read_number(cursor, "resumed_from", &resumed_from, &has);
+            (void)journal_read_number(cursor, "tls", &tls, &has);
+            (void)journal_read_number(cursor, "created_at", &created_at, &has);
+            (void)journal_read_number(cursor, "finished_at", &finished_at, &has);
+        }
+
+        end[1] = saved;
+
+        if (ok) {
+            rnsf_dl_state state = journal_state_from_name(state_name);
+            if (state == RNSF_DL_NONE) {
+                ok = 0;
+            }
+            if (ok && parse_url(url, &parsed, parse_error,
+                                sizeof(parse_error)) != 0) {
+                ok = 0;
+            }
+            if (ok) {
+                for (int i = 0; i < RNSF_DOWNLOADS_MAX; i++) {
+                    if (g_jobs[i].state == RNSF_DL_NONE) {
+                        slot = i;
+                        break;
+                    }
+                }
+                if (slot < 0) {
+                    ok = 0;
+                }
+            }
+            if (ok) {
+                job = &g_jobs[slot];
+                memset(job, 0, sizeof(*job));
+                job->id = (int)id;
+                job->state = state;
+                snprintf(job->url, sizeof(job->url), "%s", url);
+                sanitize_filename(name, job->filename, sizeof(job->filename));
+                if (part[0] != '\0' && strchr(part, '/') == NULL) {
+                    sanitize_filename(part, job->part, sizeof(job->part));
+                }
+                job->bytes_done = bytes_done > 0 ? bytes_done : 0;
+                job->bytes_total = bytes_total >= -1 ? bytes_total : -1;
+                job->resumed_from = resumed_from > 0 ? resumed_from : 0;
+                job->tls = (tls == 1) ? 1 : (tls == 0 ? 0 : -1);
+                job->created_at = (time_t)created_at;
+                job->finished_at = (time_t)finished_at;
+                snprintf(job->tls_note, sizeof(job->tls_note), "%s", note);
+                snprintf(job->error, sizeof(job->error), "%s", error);
+                if ((int)id > max_id) {
+                    max_id = (int)id;
+                }
+            }
+        }
+
+        cursor = end + 1;
+    }
+
+    free(data);
+    if (stored_next_id > (long long)max_id + 1) {
+        g_next_id = (int)stored_next_id;
+    } else {
+        g_next_id = max_id + 1;
+    }
+}
+
+static void journal_choose_path(void)
+{
+    const char *env = getenv("RNSF_JOB_JOURNAL");
+    char parent[sizeof(g_journal_path)];
+    char *slash;
+
+    g_journal_path[0] = '\0';
+    if (env != NULL && env[0] != '\0') {
+        snprintf(g_journal_path, sizeof(g_journal_path), "%s", env);
+    } else {
+        snprintf(g_journal_path, sizeof(g_journal_path),
+                 "%s/../download-jobs.json", g_root);
+    }
+
+    snprintf(parent, sizeof(parent), "%s", g_journal_path);
+    slash = strrchr(parent, '/');
+    if (slash != NULL) {
+        *slash = '\0';
+        if (parent[0] != '\0') {
+            (void)mkdirs(parent);
+        }
     }
 }
 
@@ -682,7 +1091,8 @@ static void job_set_tls(rnsf_dl_job *job, int tls_state)
 
 static int transfer_body(rnsf_conn *conn, rnsf_readbuf *buffer, FILE *file,
                          rnsf_dl_job *job, const char *content_length,
-                         const char *transfer_encoding, char *err,
+                         const char *transfer_encoding, long long base_offset,
+                         long long total_hint, char *err,
                          size_t err_size, int *canceled)
 {
     int chunked = transfer_encoding != NULL &&
@@ -700,7 +1110,9 @@ static int transfer_body(rnsf_conn *conn, rnsf_readbuf *buffer, FILE *file,
             return -1;
         }
         remaining = value;
-        job_add_progress(job, 0, value);
+        job_add_progress(job, 0, base_offset + value);
+    } else if (total_hint >= 0 && !chunked) {
+        job_add_progress(job, 0, total_hint);
     }
 
     if (chunked) {
@@ -978,6 +1390,60 @@ static int choose_final_path(const char *directory, const char *filename,
     return -1;
 }
 
+/*
+ * Parse a Content-Range value. Returns 1 when the shape is understood:
+ * `bytes START-END/TOTAL` sets start/end/total; `bytes * /TOTAL` leaves
+ * start at -1. TOTAL may be `*` (reported as -1).
+ */
+static int parse_content_range(const char *value, long long *start,
+                               long long *total)
+{
+    char *end = NULL;
+
+    *start = -1;
+    *total = -1;
+    if (!ascii_equal_ci(value, "bytes", 5)) {
+        return 0;
+    }
+    value += 5;
+    while (*value == ' ' || *value == '\t') {
+        value++;
+    }
+    if (*value == '*') {
+        value++;
+    } else {
+        errno = 0;
+        *start = strtoll(value, &end, 10);
+        if (errno != 0 || end == value || *start < 0) {
+            return 0;
+        }
+        value = end;
+        if (*value != '-') {
+            return 0;
+        }
+        value++;
+        errno = 0;
+        (void)strtoll(value, &end, 10);
+        if (errno != 0 || end == value) {
+            return 0;
+        }
+        value = end;
+    }
+    if (*value != '/') {
+        return 0;
+    }
+    value++;
+    if (*value == '*') {
+        return 1;
+    }
+    errno = 0;
+    *total = strtoll(value, &end, 10);
+    if (errno != 0 || end == value || *total < 0) {
+        return 0;
+    }
+    return 1;
+}
+
 static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
                             char *note, size_t note_size, int *canceled)
 {
@@ -991,6 +1457,12 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     char location[RNSF_DOWNLOAD_URL_MAX];
     const char *content_length = NULL;
     const char *transfer_encoding = NULL;
+    const char *content_range = NULL;
+    long long resume_offset = 0;
+    long long base_offset = 0;
+    long long total_hint = -1;
+    int append_mode = 0;
+    int already_complete = 0;
     FILE *file = NULL;
     int redirects = 0;
     int status = 0;
@@ -1005,12 +1477,76 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     }
     original = url;
 
+    /*
+     * Decide the destination before connecting. A job restored from the
+     * journal may have a staged `.part` from an interrupted transfer; when
+     * that file still exists it becomes the resume source and the request
+     * carries a Range header for the bytes already on disk.
+     */
+    {
+        char name[RNSF_DOWNLOAD_NAME_MAX];
+
+        if (job->filename[0] == '\0') {
+            derive_filename(job->url, &original, name, sizeof(name));
+            snprintf(job->filename, sizeof(job->filename), "%s", name);
+        }
+
+        if (job->part[0] != '\0' && strchr(job->part, '/') == NULL) {
+            struct stat staged;
+            char candidate[712];
+            size_t part_length;
+
+            snprintf(candidate, sizeof(candidate), "%s/%.127s", g_root,
+                     job->part);
+            part_length = strlen(candidate);
+            if (part_length > 5 &&
+                strcmp(candidate + part_length - 5, ".part") == 0 &&
+                stat(candidate, &staged) == 0 && S_ISREG(staged.st_mode) &&
+                staged.st_size > 0) {
+                candidate[part_length - 5] = '\0';
+                if (access(candidate, F_OK) != 0) {
+                    resume_offset = (long long)staged.st_size;
+                    snprintf(final_path, sizeof(final_path), "%s", candidate);
+                    snprintf(temporary, sizeof(temporary), "%s/%.127s",
+                             g_root, job->part);
+                }
+            }
+        }
+
+        if (resume_offset == 0) {
+            if (choose_final_path(g_root, job->filename, final_path,
+                                  sizeof(final_path)) != 0) {
+                snprintf(err, err_size, "cannot build a destination path");
+                return RNSF_JOB_ERROR;
+            }
+            snprintf(temporary, sizeof(temporary), "%.699s.part", final_path);
+            {
+                const char *base = strrchr(temporary, '/');
+                base = base != NULL ? base + 1 : temporary;
+                pthread_mutex_lock(&g_lock);
+                snprintf(job->part, sizeof(job->part), "%.127s", base);
+                pthread_mutex_unlock(&g_lock);
+            }
+        }
+
+        if (resume_offset > 0) {
+            pthread_mutex_lock(&g_lock);
+            job->bytes_done = resume_offset;
+            job->bytes_total = -1;
+            job->resumed_from = resume_offset;
+            pthread_mutex_unlock(&g_lock);
+        }
+        /* Record the staged name now so a crash mid-transfer can resume. */
+        journal_save();
+    }
+
     for (;;) {
         char *line_cursor;
         char *status_line;
 
         content_length = NULL;
         transfer_encoding = NULL;
+        content_range = NULL;
         location[0] = '\0';
 
         if (job_cancelled(job)) {
@@ -1031,9 +1567,16 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
         {
             char request[1536];
             char host_header[300];
+            char range_header[64];
             int written;
             int include_port = (url.tls && strcmp(url.port, "443") != 0) ||
                                (!url.tls && strcmp(url.port, "80") != 0);
+
+            range_header[0] = '\0';
+            if (resume_offset > 0) {
+                snprintf(range_header, sizeof(range_header),
+                         "Range: bytes=%lld-\r\n", resume_offset);
+            }
 
             if (strchr(url.host, ':') != NULL) {
                 if (include_port) {
@@ -1056,9 +1599,10 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
                                "Host: %s\r\n"
                                "User-Agent: RomNotSoFun/0.2\r\n"
                                "Accept: */*\r\n"
+                               "%s"
                                "Connection: close\r\n"
                                "\r\n",
-                               url.target, host_header);
+                               url.target, host_header, range_header);
             if (written <= 0 || written >= (int)sizeof(request)) {
                 snprintf(err, err_size, "request too long");
                 conn_close(&conn);
@@ -1136,6 +1680,11 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
                     while (*transfer_encoding == ' ' || *transfer_encoding == '\t') {
                         transfer_encoding++;
                     }
+                } else if (ascii_equal_ci(value, "Content-Range:", 14)) {
+                    content_range = value + 14;
+                    while (*content_range == ' ' || *content_range == '\t') {
+                        content_range++;
+                    }
                 } else if (ascii_equal_ci(value, "Location:", 9)) {
                     const char *target = value + 9;
                     size_t location_length;
@@ -1174,6 +1723,27 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
             continue;
         }
 
+        /*
+         * Some servers answer a satisfiable-but-already-complete range with
+         * 416 and `Content-Range: bytes * /TOTAL`. When the staged file is
+         * exactly the remote size there is nothing left to fetch.
+         */
+        if (status == 416 && resume_offset > 0) {
+            long long start = -1;
+            long long total = -1;
+
+            if (content_range != NULL &&
+                parse_content_range(content_range, &start, &total) &&
+                start < 0 && total == resume_offset) {
+                already_complete = 1;
+                conn_close(&conn);
+                break;
+            }
+            snprintf(err, err_size, "server rejected the resume range");
+            conn_close(&conn);
+            return RNSF_JOB_ERROR;
+        }
+
         if (status < 200 || status >= 300) {
             snprintf(err, err_size, "server returned HTTP %d", status);
             conn_close(&conn);
@@ -1183,46 +1753,67 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
         break;
     }
 
-    /* The URL may have redirected; derive the name from the original. */
-    {
-        char name[RNSF_DOWNLOAD_NAME_MAX];
-        if (job->filename[0] == '\0') {
-            derive_filename(job->url, &original, name, sizeof(name));
-            snprintf(job->filename, sizeof(job->filename), "%s", name);
+    if (!already_complete) {
+        if (status == 206) {
+            long long start = -1;
+            long long total = -1;
+
+            if (content_range == NULL ||
+                !parse_content_range(content_range, &start, &total) ||
+                start != resume_offset) {
+                snprintf(err, err_size, "server returned an unexpected range");
+                conn_close(&conn);
+                return RNSF_JOB_ERROR;
+            }
+            append_mode = resume_offset > 0;
+            base_offset = resume_offset;
+            total_hint = total;
+        } else {
+            /* The server sent the whole body; drop any staged bytes. */
+            append_mode = 0;
+            base_offset = 0;
+            if (resume_offset > 0) {
+                pthread_mutex_lock(&g_lock);
+                job->bytes_done = 0;
+                job->resumed_from = 0;
+                job->bytes_total = -1;
+                pthread_mutex_unlock(&g_lock);
+            }
         }
-        if (choose_final_path(g_root, job->filename, final_path,
-                              sizeof(final_path)) != 0) {
-            snprintf(err, err_size, "cannot build a destination path");
+    }
+
+    if (!already_complete) {
+        file = fopen(temporary, append_mode ? "ab" : "wb");
+        if (file == NULL) {
+            snprintf(err, err_size, "cannot open %.150s for writing", temporary);
             conn_close(&conn);
             return RNSF_JOB_ERROR;
         }
-        snprintf(temporary, sizeof(temporary), "%.699s.part", final_path);
-    }
-
-    file = fopen(temporary, "wb");
-    if (file == NULL) {
-        snprintf(err, err_size, "cannot open %.150s for writing", temporary);
-        conn_close(&conn);
-        return RNSF_JOB_ERROR;
     }
 
     {
         int canceled_now = 0;
-        int transfer = transfer_body(&conn, &buffer, file, job, content_length,
-                                     transfer_encoding, err, err_size,
-                                     &canceled_now);
+        int transfer = 0;
+
+        if (!already_complete) {
+            transfer = transfer_body(&conn, &buffer, file, job, content_length,
+                                     transfer_encoding, base_offset, total_hint,
+                                     err, err_size, &canceled_now);
+        } else {
+            job_add_progress(job, 0, resume_offset);
+        }
         /*
          * Flush userspace buffers and persist the staged file before it is
          * promoted to its final name. A successful close alone does not
          * guarantee the archive has reached durable storage.
          */
-        if (transfer == 0 && !canceled_now) {
+        if (file != NULL && transfer == 0 && !canceled_now) {
             if (fflush(file) != 0 || fsync(fileno(file)) != 0) {
                 snprintf(err, err_size, "could not persist download (disk full or I/O error)");
                 transfer = -1;
             }
         }
-        if (fclose(file) != 0 && transfer == 0 && !canceled_now) {
+        if (file != NULL && fclose(file) != 0 && transfer == 0 && !canceled_now) {
             snprintf(err, err_size, "write failed (disk full?)");
             transfer = -1;
         }
@@ -1231,17 +1822,26 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
 
         if (canceled_now) {
             (void)remove(temporary);
+            pthread_mutex_lock(&g_lock);
+            job->part[0] = '\0';
+            pthread_mutex_unlock(&g_lock);
             *canceled = 1;
             return RNSF_JOB_CANCELED;
         }
         if (transfer != 0) {
             (void)remove(temporary);
+            pthread_mutex_lock(&g_lock);
+            job->part[0] = '\0';
+            pthread_mutex_unlock(&g_lock);
             return RNSF_JOB_ERROR;
         }
     }
 
     if (job_cancelled(job)) {
         (void)remove(temporary);
+        pthread_mutex_lock(&g_lock);
+        job->part[0] = '\0';
+        pthread_mutex_unlock(&g_lock);
         *canceled = 1;
         return RNSF_JOB_CANCELED;
     }
@@ -1249,6 +1849,9 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     if (rename(temporary, final_path) != 0) {
         snprintf(err, err_size, "cannot finalise %.160s", final_path);
         (void)remove(temporary);
+        pthread_mutex_lock(&g_lock);
+        job->part[0] = '\0';
+        pthread_mutex_unlock(&g_lock);
         return RNSF_JOB_ERROR;
     }
 
@@ -1264,6 +1867,9 @@ static int perform_download(rnsf_dl_job *job, char *err, size_t err_size,
     if (job->bytes_total < 0) {
         job_add_progress(job, 0, job->bytes_done);
     }
+    pthread_mutex_lock(&g_lock);
+    job->part[0] = '\0';
+    pthread_mutex_unlock(&g_lock);
     return RNSF_JOB_OK;
 }
 
@@ -1298,6 +1904,7 @@ static void run_job(int index)
         snprintf(job->error, sizeof(job->error), "%s",
                  err[0] != '\0' ? err : "download failed");
     }
+    journal_save_locked();
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -1318,6 +1925,8 @@ static void *worker_main(void *argument)
         }
         if (index >= 0) {
             g_jobs[index].state = RNSF_DL_RUNNING;
+            /* A restart must be able to tell that this job was in flight. */
+            journal_save_locked();
         }
         pthread_mutex_unlock(&g_lock);
 
@@ -1392,6 +2001,9 @@ int rnsf_downloads_init(void)
         atomic_store_explicit(&g_ready, 0, memory_order_release);
         return -1;
     }
+
+    journal_choose_path();
+    journal_load();
 
     if (pthread_create(&g_worker, NULL, worker_main, NULL) != 0) {
         atomic_store_explicit(&g_ready, 0, memory_order_release);
@@ -1474,6 +2086,7 @@ int rnsf_downloads_start(const char *url, const char *filename,
     {
         int id = slot->id;
         (void)slot_index;
+        journal_save_locked();
         pthread_mutex_unlock(&g_lock);
         return id;
     }
@@ -1497,6 +2110,9 @@ int rnsf_downloads_cancel(int id)
         }
         break;
     }
+    if (found) {
+        journal_save_locked();
+    }
     pthread_mutex_unlock(&g_lock);
     return found ? 0 : -1;
 }
@@ -1515,6 +2131,7 @@ int rnsf_downloads_remove(int id)
             result = -2;
         } else {
             memset(&g_jobs[i], 0, sizeof(g_jobs[i]));
+            journal_save_locked();
             result = 0;
         }
         break;

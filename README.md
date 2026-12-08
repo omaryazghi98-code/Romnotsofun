@@ -24,6 +24,12 @@ browser) and fetched files are written straight to console storage.
   - background worker thread with a job queue, progress and cancellation
   - redirects (up to 5), `Content-Length` and chunked transfer decoding
   - safe filename derivation, collision avoidance, `.part` staging
+  - **resumable transfers**: an interrupted download continues from the staged
+    `.part` with an HTTP `Range` request instead of starting over
+  - **durable job journal**: the queue and each job's staged file name are
+    written to `download-jobs.json` (temp file + atomic rename), so jobs and
+    their progress survive a payload restart; jobs that were in flight are
+    re-queued and resumed automatically
 - Read-only library and storage scanner for accessible internal `/data`, USB `/mnt/usb0`–`usb7`, and extended `/mnt/ext0`–`ext1` mounts. It identifies folder games through `sce_sys/param.json` + `eboot.bin`, prioritizes the configured Downloads folder, and indexes every regular file there (including unfamiliar extensions).
 - Background libarchive extraction for ZIP/DEFLATE, RAR/RAR5, 7-Zip, TAR, gzip, XZ, bzip2 and Zstandard, with a staging directory, cancellation, path traversal/link rejection and strict entry/expanded-size limits. Original archives are retained.
 - Port-based single-instance enforcement plus loopback-only payload handover. The payload binds port 7070 before any storage or scanner work, so a running process always has a reachable dashboard. If the port is busy it identifies the occupant with a timeout-bounded loopback probe; a newer ELF asks the running copy to exit cleanly, and the handover is refused while downloads are active. A 0.3.x build predates the endpoint, so the first 0.4.x update needs a full restart or a manual unload; the waiting payload takes the port as soon as the old one is gone. Startup diagnostics go to `/data/RomNotSoFun/startup.log`.
@@ -164,7 +170,9 @@ firmware, or console keys.
 
 Job states: `queued`, `running`, `done`, `error`, `canceled`. `tls` is `null`
 for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
-`tls_note`), and `true` for a verified one.
+`tls_note`), and `true` for a verified one. `resumed_from` reports how many
+bytes were already staged when a `Range` resume began (`0` for a fresh
+transfer). Jobs restored from the journal keep their original `id`.
 
 ## Environment variables
 
@@ -172,6 +180,7 @@ for plain HTTP, `false` for an unverified HTTPS connection (with an explanatory
 | --- | --- |
 | `RNSF_DOWNLOAD_DIR` | override the download root (default: `/data/RomNotSoFun/downloads` on the console, `./downloads` on a host) |
 | `RNSF_CATALOG_FILE` | path to the Store's `catalog.json` (default: `<download root>/../catalog.json`, then `./catalog.json`) |
+| `RNSF_JOB_JOURNAL` | path to the durable download-job journal (default: `<download root>/../download-jobs.json`) |
 | `RNSF_CA_BUNDLE` | PEM bundle used to verify HTTPS peers; `none` disables verification with an explicit note |
 | `RNSF_TLS_INSECURE` | set to `1` to skip certificate verification entirely (testing only) |
 | `RNSF_STARTUP_LOG` | override the startup-log path (default: `/data/RomNotSoFun/startup.log`, then `/tmp/romnotsofun-startup.log`; mainly useful for host tests) |

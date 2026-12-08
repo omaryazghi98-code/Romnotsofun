@@ -50,6 +50,17 @@ console storage directly, so the console needs no PC or side server.
 - **Atomicity:** data is written to `<name>.part` and renamed only after a
   complete, verified-length transfer. Cancels and errors delete the partial
   file. Existing files are never overwritten — a ` (1)` style suffix is added.
+- **Resume:** when a job is restored with a staged `.part`, the transfer opens
+  that file for append and sends `Range: bytes=<size>-`. A `206` response is
+  validated against the reported `Content-Range`; a `200` (server ignored the
+  range) restarts the file from zero; a `416` whose `Content-Range: bytes *\/TOTAL`
+  equals the staged size promotes the file without transferring anything.
+- **Journal:** the job table is serialized to a versioned `download-jobs.json`
+  next to the download root (`RNSF_JOB_JOURNAL` overrides) on every state
+  change, via a temporary file, `fsync` and atomic rename. On startup the
+  journal is loaded before the worker thread starts; `running` entries become
+  `queued` again so an interrupted transfer resumes, and the next id is
+  restored so ids are not reused.
 - **TLS policy:** verify against `RNSF_CA_BUNDLE`, else a list of common host
   CA paths plus `/data/RomNotSoFun/ca-bundle.pem`; if no bundle exists the
   connection proceeds unverified and records an explicit `tls_note` shown in

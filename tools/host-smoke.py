@@ -26,6 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PAYLOAD = bytes(range(256)) * 40  # 10240 deterministic bytes
+SLOW_TOTAL = 5_000_000
+RANGES: list[tuple[str, str | None]] = []
+RANGES_LOCK = threading.Lock()
 _archive_buffer = io.BytesIO()
 with zipfile.ZipFile(_archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as _archive:
     _archive.writestr("from-download/extracted.txt", "download-to-extract works")
@@ -49,10 +52,45 @@ class OriginHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _range_start(self, total: int) -> int:
+        """Return the first byte requested by a `Range: bytes=N-` header."""
+        header = self.headers.get("Range")
+        if not header or not header.startswith("bytes="):
+            return 0
+        first = header[len("bytes="):].split("-", 1)[0]
+        if not first.isdigit():
+            return 0
+        start = int(first)
+        return start if start < total else total
+
+    def _send_ranged(self, body: bytes, content_type: str) -> None:
+        total = len(body)
+        start = self._range_start(total)
+        if start >= total:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{total}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        piece = body[start:]
+        if start:
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")
+        else:
+            self.send_response(200)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(piece)))
+        self.end_headers()
+        self.wfile.write(piece)
+
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
         try:
+            with RANGES_LOCK:
+                RANGES.append((self.path, self.headers.get("Range")))
             if self.path == "/file.bin":
-                self._send_body(200, PAYLOAD, [("Content-Type", "application/octet-stream")])
+                self._send_ranged(PAYLOAD, "application/octet-stream")
             elif self.path == "/archive.zip":
                 self._send_body(200, ARCHIVE_PAYLOAD, [("Content-Type", "application/zip")])
             elif self.path == "/redirect":
@@ -67,7 +105,7 @@ class OriginHandler(BaseHTTPRequestHandler):
                     self.wfile.write(b"%X\r\n" % len(piece) + piece + b"\r\n")
                 self.wfile.write(b"0\r\n\r\n")
             elif self.path == "/slow":
-                total = 5_000_000
+                total = SLOW_TOTAL
                 self.send_response(200)
                 self.send_header("Content-Type", "application/octet-stream")
                 self.send_header("Content-Length", str(total))
@@ -79,6 +117,29 @@ class OriginHandler(BaseHTTPRequestHandler):
                     self.wfile.write(chunk[:piece])
                     sent += piece
                     time.sleep(0.05)
+            elif self.path == "/slow-range":
+                # Range-capable slow transfer used to kill the payload mid-flight.
+                start = self._range_start(SLOW_TOTAL)
+                remaining = SLOW_TOTAL - start
+                if start:
+                    self.send_response(206)
+                    self.send_header(
+                        "Content-Range", f"bytes {start}-{SLOW_TOTAL - 1}/{SLOW_TOTAL}"
+                    )
+                else:
+                    self.send_response(200)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(remaining))
+                self.end_headers()
+                sent = 0
+                chunk = bytes(65536)
+                while sent < remaining:
+                    piece = min(len(chunk), remaining - sent)
+                    self.wfile.write(chunk[:piece])
+                    self.wfile.flush()
+                    sent += piece
+                    time.sleep(0.02)
             else:
                 self._send_body(404, b"not found\n", [])
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -180,6 +241,7 @@ class AppProcess:
         env = dict(os.environ)
         env["RNSF_DOWNLOAD_DIR"] = str(download_dir)
         env["RNSF_STARTUP_LOG"] = str(download_dir / "startup.log")
+        env["RNSF_JOB_JOURNAL"] = str(download_dir / "state" / "download-jobs.json")
         env.update(env_extra)
         self.process = subprocess.Popen(
             [sys.argv[1] if len(sys.argv) > 1 else "build/romnotsofun-host"],
@@ -212,6 +274,12 @@ class AppProcess:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait(timeout=3)
+
+    def kill(self) -> None:
+        """SIGKILL so no cleanup runs, simulating an abrupt payload exit."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=5)
 
 
 def wait_for_archive_job(base: str, job_id: int, states: set[str],
@@ -476,6 +544,145 @@ def phase_verified_https(app: AppProcess, https_port: int,
     assert_payload(app.download_dir / job["filename"])
 
 
+def phase_journal_resume(download_root: Path, http_port: int) -> None:
+    """A pre-seeded journal plus `.part` must resume with HTTP Range."""
+    base = "http://127.0.0.1:7070"
+    origin = f"http://127.0.0.1:{http_port}"
+    offset = 4096
+    journal = download_root / "state" / "download-jobs.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    (download_root / "resumed.bin.part").write_bytes(PAYLOAD[:offset])
+    journal.write_text(
+        json.dumps({
+            "version": 1,
+            "next_id": 8,
+            "jobs": [{
+                "id": 7,
+                "state": "queued",
+                "url": origin + "/file.bin",
+                "filename": "resumed.bin",
+                "part": "resumed.bin.part",
+                "bytes_done": offset,
+                "bytes_total": len(PAYLOAD),
+                "tls": -1,
+                "resumed_from": 0,
+                "created_at": 1700000000,
+                "finished_at": 0,
+                "tls_note": "",
+                "error": "",
+            }],
+        }),
+        encoding="utf-8",
+    )
+    RANGES.clear()
+
+    app = AppProcess({}, download_root)
+    try:
+        job = wait_for_job(7, {"done"}, timeout=20)
+        assert job["resumed_from"] == offset, job
+        assert job["bytes_done"] == len(PAYLOAD), job
+        assert job["bytes_total"] == len(PAYLOAD), job
+        assert (download_root / "resumed.bin").read_bytes() == PAYLOAD
+        assert not (download_root / "resumed.bin.part").exists()
+        with RANGES_LOCK:
+            ranges = list(RANGES)
+        assert ("/file.bin", f"bytes={offset}-") in ranges, ranges
+    finally:
+        app.stop()
+
+    # The finished job is still on disk after another payload restart.
+    app = AppProcess({}, download_root)
+    try:
+        _, listing = request_json(base + "/api/downloads")
+        restored = [item for item in listing["jobs"] if item["id"] == 7]
+        assert restored and restored[0]["state"] == "done", listing
+    finally:
+        app.stop()
+
+
+def phase_complete_partial(download_root: Path, http_port: int) -> None:
+    """A `.part` that already holds every byte is promoted via 416, not refetched."""
+    origin = f"http://127.0.0.1:{http_port}"
+    journal = download_root / "state" / "download-jobs.json"
+    (download_root / "complete.bin.part").write_bytes(PAYLOAD)
+    journal.write_text(
+        json.dumps({
+            "version": 1,
+            "next_id": 12,
+            "jobs": [{
+                "id": 11,
+                "state": "running",
+                "url": origin + "/file.bin",
+                "filename": "complete.bin",
+                "part": "complete.bin.part",
+                "bytes_done": len(PAYLOAD),
+                "bytes_total": len(PAYLOAD),
+                "tls": -1,
+                "resumed_from": 0,
+                "created_at": 1700000000,
+                "finished_at": 0,
+                "tls_note": "",
+                "error": "",
+            }],
+        }),
+        encoding="utf-8",
+    )
+    RANGES.clear()
+
+    app = AppProcess({}, download_root)
+    try:
+        job = wait_for_job(11, {"done"}, timeout=20)
+        assert job["resumed_from"] == len(PAYLOAD), job
+        assert job["bytes_done"] == len(PAYLOAD), job
+        assert (download_root / "complete.bin").read_bytes() == PAYLOAD
+        assert not (download_root / "complete.bin.part").exists()
+        with RANGES_LOCK:
+            ranges = list(RANGES)
+        assert ("/file.bin", f"bytes={len(PAYLOAD)}-") in ranges, ranges
+    finally:
+        app.stop()
+
+
+def phase_kill_resume(download_root: Path, http_port: int) -> None:
+    """SIGKILL mid-transfer; the restarted payload resumes from the `.part`."""
+    base = "http://127.0.0.1:7070"
+    origin = f"http://127.0.0.1:{http_port}"
+    part = download_root / "slow-range.part"
+    final = download_root / "slow-range"
+    RANGES.clear()
+
+    app = AppProcess({}, download_root)
+    try:
+        job_id = start_download(base, origin + "/slow-range")["id"]
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            if part.is_file() and part.stat().st_size > 0:
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("slow download never staged a partial file")
+        app.kill()
+        offset = part.stat().st_size
+        assert 0 < offset < SLOW_TOTAL, offset
+    finally:
+        app.stop()
+
+    app = AppProcess({}, download_root)
+    try:
+        job = wait_for_job(job_id, {"done"}, timeout=45)
+        assert job["resumed_from"] == offset, (job, offset)
+        assert job["bytes_done"] == SLOW_TOTAL, job
+        assert job["bytes_total"] == SLOW_TOTAL, job
+        assert final.is_file() and final.stat().st_size == SLOW_TOTAL
+        assert not part.exists()
+        with RANGES_LOCK:
+            ranges = list(RANGES)
+        assert any(path == "/slow-range" and header == f"bytes={offset}-"
+                   for path, header in ranges), (ranges, offset)
+    finally:
+        app.stop()
+
+
 def main() -> int:
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else "build/romnotsofun-host")
     if not binary.is_file():
@@ -598,6 +805,17 @@ def main() -> int:
             assert expect_error(app.base + "/api/catalog") == 400
         finally:
             app.stop()
+
+        # Durable job journal: queued/running jobs survive a restart and
+        # continue an interrupted transfer with HTTP Range.
+        print("phase F: journal restore + Range resume")
+        phase_journal_resume(download_root, http_port)
+
+        print("phase G: fully staged .part promoted via 416")
+        phase_complete_partial(download_root, http_port)
+
+        print("phase H: SIGKILL mid-transfer, resume after restart")
+        phase_kill_resume(download_root, http_port)
 
         print("Host smoke test passed.")
         return 0

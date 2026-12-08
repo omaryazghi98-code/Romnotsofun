@@ -72,6 +72,7 @@ represents them as:
 | `filename` | string | final on-disk name under the download root (sanitised; reflects collision renaming) |
 | `bytes_done` | integer | bytes written so far |
 | `bytes_total` | integer | `-1` until `Content-Length` is known, then fixed; set to `bytes_done` after completion when unknown |
+| `resumed_from` | integer | bytes already on disk when a `Range` resume began; `0` for a fresh transfer |
 | `tls` | bool? | `null` for plain HTTP, `false` for unverified HTTPS, `true` for verified HTTPS |
 | `tls_note` | string? | present when verification was skipped (explains why) |
 | `error` | string? | failure message when `state` is `error` |
@@ -79,8 +80,33 @@ represents them as:
 | `finished_at` | integer? | Unix seconds when the job left `running` |
 
 The list endpoint also reports `root` (the download directory) and `https`
-(whether the build supports TLS). A durable download journal, if wanted later,
-should follow the same versioned-JSON conventions as the catalogue below.
+(whether the build supports TLS).
+
+## Download job journal (`download-jobs.json`)
+
+Jobs are in-memory records backed by a small versioned JSON file at
+`<download root>/../download-jobs.json` (or `RNSF_JOB_JOURNAL`). It is written
+after every queue/state change through a temp file and atomic rename, and read
+before the worker thread starts. Fields:
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `version` | integer | journal format version, currently `1` |
+| `next_id` | integer | next job id, so ids are not reused after a restart |
+| `jobs[].id` | integer | job id |
+| `jobs[].state` | string | `queued`, `running`, `done`, `error`, `canceled`; `running` is restored as `queued` |
+| `jobs[].url` | string | requested URL |
+| `jobs[].filename` | string | sanitised destination name |
+| `jobs[].part` | string | staged `.part` name, used for the `Range` resume |
+| `jobs[].bytes_done` | integer | last known progress (the staged file size is authoritative on resume) |
+| `jobs[].bytes_total` | integer | `-1` when unknown |
+| `jobs[].resumed_from` | integer | resume offset in effect |
+| `jobs[].tls` | integer | `-1` plain, `0` unverified, `1` verified |
+| `jobs[].created_at` / `finished_at` | integer | Unix seconds (`0` when unfinished) |
+| `jobs[].tls_note` / `error` | string | optional notes, empty when unused |
+
+A journal that fails to parse is ignored rather than fatal; individual records
+with an invalid id, URL or state are skipped.
 
 ## Archive item
 

@@ -29,9 +29,11 @@ typedef struct {
     char tls_note[RNSF_DOWNLOAD_NOTE_MAX];
     long long bytes_done;
     long long bytes_total; /* -1 when the server did not say */
+    long long resumed_from; /* bytes already on disk when a Range resume began */
     int tls;               /* -1 plain http,0 https unverified,1 verified */
     time_t created_at;
     time_t finished_at;
+    char part[RNSF_DOWNLOAD_NAME_MAX + 8]; /* staged .part name, journal only */
     int cancel_requested;  /* internal flag, guarded by the job lock */
 } rnsf_dl_job;
 

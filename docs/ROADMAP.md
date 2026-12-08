@@ -19,7 +19,8 @@
 - [x] Downloads tab in the dashboard with live progress
 - [x] Host smoke tests for HTTP, cancellation and all four TLS behaviours
 - [ ] Launch the payload on real hardware and fetch a file from the console's own browser
-- [ ] Resume support for interrupted downloads
+- [x] Resume support for interrupted downloads (HTTP `Range` from the staged `.part`)
+- [x] Durable download-job journal so queued/running jobs survive a payload restart
 
 ## 0.3 — store catalog
 
